@@ -1,0 +1,153 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef LUME3DOF_HID_H
+#define LUME3DOF_HID_H
+
+#include "lume3dof.h"
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+enum {
+    LUME3DOF_USB_CLASS_HID = 3,
+    LUME3DOF_USB_XFER_INT = 3,
+    LUME3DOF_USB_DIR_OUT = 0,
+    LUME3DOF_USB_DIR_IN = 0x80,
+    LUME3DOF_HID_IMU_MAX_PACKET = 64,
+    LUME3DOF_HID_IMU_MIN_INTERVAL_MS = 1,
+    LUME3DOF_HID_IMU_MAX_INTERVAL_MS = 4,
+    LUME3DOF_HID_CMD_PACKET = 24,
+    LUME3DOF_HID_AGM_PACKET = 50,
+    LUME3DOF_HID_AGM_REPORT_ID = 0x02
+};
+
+typedef enum {
+    LUME3DOF_ENDIAN_UNKNOWN = 0,
+    LUME3DOF_ENDIAN_LITTLE = 1,
+    LUME3DOF_ENDIAN_BIG = 2
+} lume3dof_endian;
+
+typedef enum {
+    LUME3DOF_CSUM_PROBING = 0,
+    LUME3DOF_CSUM_ENFORCED = 1,
+    LUME3DOF_CSUM_DISABLED = 2
+} lume3dof_csum_policy;
+
+typedef struct {
+    int address;
+    int direction;
+    int type;
+    int max_packet_size;
+    int interval_ms;
+} lume3dof_hid_endpoint;
+
+typedef struct {
+    int index;
+    int interface_number; /* USB bInterfaceNumber */
+    int interface_class;
+    int interface_subclass;
+    int interface_protocol;
+    const lume3dof_hid_endpoint *endpoints;
+    size_t endpoint_count;
+} lume3dof_hid_interface;
+
+typedef struct {
+    int imu_interface_index;
+    int imu_in_endpoint_index;
+    int cmd_interface_index;
+    int cmd_in_endpoint_index;
+    int cmd_out_endpoint_index;
+} lume3dof_hid_binding;
+
+typedef struct {
+    lume3dof_sample sample; /* ENU (+X right, +Y forward, +Z up), rad/s and m/s^2. */
+    double mag[3];          /* Raw magnetometer payload for diagnostics (never gates 6-DoF). */
+    uint32_t raw_timestamp;
+    uint16_t raw_counter;
+} lume3dof_hid_sample;
+
+typedef struct {
+    lume3dof_endian byte_order;
+    int has_pending_ambiguous_ts;
+    uint32_t pending_le_ts;
+    uint32_t pending_be_ts;
+    lume3dof_csum_policy checksum_policy;
+    int checksum_matches;
+    int checksum_mismatches;
+    double accel_scale;
+    int has_prev_ts;
+    uint32_t prev_raw_ts;
+    uint16_t prev_counter;
+    int has_active_counter;
+    double ns_per_tick;
+    double nominal_sample_ns;
+    int clock_calibrated;
+    uint64_t cal_start_recv_ns;
+    uint64_t cal_prev_recv_ns;
+    uint64_t cal_accum_ticks;
+    uint32_t cal_packets;
+    uint64_t accumulated_ns;
+    double accumulated_frac_ns;
+} lume3dof_hid_decoder;
+
+typedef struct {
+    uint64_t external_timeout_ns;
+    uint64_t max_skew_ns;
+    uint64_t last_accepted_ns;
+    int has_external;
+    uint64_t last_external_recv_ns;
+    int has_last_sample_ns;
+    uint64_t last_external_sample_ns;
+    int has_anchor;
+    uint64_t anchor_sample_ns;
+    uint64_t anchor_recv_ns;
+} lume3dof_arbiter;
+
+/* Matches a generic AR-glasses USB HID descriptor pair (64 B 1-4 ms INT-IN IMU +
+ * distinct 24 B INT-IN/OUT command interface) without vendor IDs or strings. */
+LUME3DOF_API int lume3dof_hid_match_interfaces(
+    const lume3dof_hid_interface *interfaces,
+    size_t count,
+    lume3dof_hid_binding *out);
+
+LUME3DOF_API uint8_t lume3dof_hid_checksum8(const uint8_t *bytes, size_t len);
+LUME3DOF_API void lume3dof_hid_build_enable_agm(uint8_t sequence, uint8_t out_packet[24]);
+LUME3DOF_API int lume3dof_hid_is_enable_agm_ack(const uint8_t *packet, size_t len);
+
+LUME3DOF_API void lume3dof_hid_decoder_init(lume3dof_hid_decoder *dec);
+/* Decodes one 50+ byte AGM HID input packet (Report ID 0x02).
+ * Returns 1 when a valid sample is written to out, 0 when skipped/dropped. */
+LUME3DOF_API int lume3dof_hid_decode(
+    lume3dof_hid_decoder *dec,
+    const uint8_t *packet,
+    size_t len,
+    uint64_t recv_ns,
+    lume3dof_hid_sample *out);
+LUME3DOF_API double lume3dof_hid_tick_rate_hz(const lume3dof_hid_decoder *dec);
+
+/* Monotonic timestamp arbiter between an external USB HID IMU and an internal fallback IMU.
+ * Preserves queued burst lag (>= 1 ms) so burst drains do not collapse sample dt. */
+LUME3DOF_API void lume3dof_arbiter_init(
+    lume3dof_arbiter *arb,
+    uint64_t external_timeout_ns,
+    uint64_t max_skew_ns);
+LUME3DOF_API void lume3dof_arbiter_reset(lume3dof_arbiter *arb, uint64_t initial_ns);
+LUME3DOF_API int lume3dof_arbiter_is_external_active(const lume3dof_arbiter *arb, uint64_t now_ns);
+LUME3DOF_API int lume3dof_arbiter_accept_external(
+    lume3dof_arbiter *arb,
+    const lume3dof_sample *sample,
+    uint64_t recv_ns,
+    uint64_t now_ns,
+    uint64_t *out_ts_ns);
+LUME3DOF_API int lume3dof_arbiter_accept_internal(
+    lume3dof_arbiter *arb,
+    const lume3dof_sample *sample,
+    uint64_t now_ns,
+    uint64_t *out_ts_ns);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

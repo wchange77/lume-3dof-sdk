@@ -1,0 +1,92 @@
+# lume-3dof-sdk
+
+独立 C99 六轴 3DoF 姿态解算库（ABI 1，MIT 协议），面向 AR 眼镜与头戴显示设备。只依赖 C 标准库和 `libm`，不绑定渲染器、播放器或系统 USB 驱动。
+
+分成三个独立头文件，可以只接核心解算，也可以按需用后两层：
+
+- `include/lume3dof.h`：惯性系重力低通 + 静止零偏估计的 3DoF 姿态融合、偏航回正与全姿态安装倾角回正、ENU/RUB 坐标换算。
+- `include/lume3dof_hid.h`：按 USB HID 描述符特征匹配通用 6-DoF AGM 报告（不写死厂商 VID/PID）、端序与校验和自探测、非 1 MHz 硬件时钟动态标定、计数补齐与单调时间戳仲裁。
+- `include/lume3dof_wear.h`：桌面静置/佩戴检测、一次性的摘戴宽限重对齐，以及视线长时间偏离工作区后的空视回正。
+
+## 实机问题修正
+
+在 AR 眼镜实机调试中暴露出三类问题，这一版已修进库里并补齐回归测试：
+
+1. 陀螺仪出厂零偏常超过 1°/s：旧版 0.75°/s 静止门槛会让出厂零偏在 1.1–2.5°/s 的设备始终锁不上零偏。现在首次锁偏前放宽到 3.0°/s（抖动和加速度稳定门槛不变），锁偏后仍用 0.24°/s 紧门槛，不吸收慢速主动转头。
+2. 眉梁 PCB 常带 15°–45° 物理装配俯仰角：新增 `lume3dof_recenter_full`，直接记录传感器到头部的刚体变换，任意装配倾角下纯水平转头不串出侧倾；佩戴检测的直立判据改为可配锥角（默认 60°），45° 装配角不再误判为未佩戴。
+3. USB HID 实时流易被异常字段或时钟偏差卡死：解码器不再因磁力计超限丢弃六轴帧（桌面金属附近不影响 6-DoF），按主机单调时钟动态标定非 1 MHz 硬件计数器（例如 900 kHz MCU 时钟），时间戳偶发重复时借 16 位包序号平滑补齐；仲裁器在批量取包时保留超过 1 ms 的队列延迟，避免把积压包压成微秒级 `dt`。
+
+## 坐标系与接口
+
+- 核心输入：`lume3dof_sample` 接收单调纳秒时间戳、机体系角速度（rad/s）和比力（m/s²）。静止正放时比力朝 `+Z`（右手系 ENU：`+X` 右、`+Y` 前、`+Z` 上）。
+- 核心输出：`lume3dof_pose` 返回机体到 Z 向上参考系的单位四元数 `wxyz[4]` 和状态位：
+  - `LUME3DOF_VALID`：已用重力初始化倾斜（不代表有绝对指南针航向）。
+  - `LUME3DOF_GRAVITY`：本帧执行了重力修正。
+  - `LUME3DOF_BIAS`：已自动建立静止陀螺仪零偏估计。
+  - `LUME3DOF_GAP`：输入中断超过 100 ms，跳过盲目积分，直到回正或重置后清除。
+  - `LUME3DOF_REST`：当前处于静止状态。
+- 渲染器如果用 Y 向上右手系（RUB：`+X` 右、`+Y` 上、`+Z` 后，常见于 OpenGL / Vulkan / Android），调用 `lume3dof_quat_enu_to_rub` 或 `lume3dof_enu_to_rub_vec3` 转换即可。
+- 每个 IMU 流使用独立的 `lume3dof` 实例，同一实例由调用方串行访问。非法数值、重复或倒序时间戳返回错误码，不改内部状态。
+
+```c
+#include "lume3dof.h"
+
+lume3dof *f = lume3dof_create();
+lume3dof_sample s = {0, {0, 0, 0}, {0, 0, 9.80665}};
+lume3dof_pose p;
+
+if (f && lume3dof_update(f, &s, &p) == LUME3DOF_OK && (p.flags & LUME3DOF_VALID)) {
+    /* 任意装配倾角或仰卧姿势下把当前朝向设为正前方： */
+    lume3dof_recenter_full(f);
+    double rub[4];
+    lume3dof_quat_enu_to_rub(p.wxyz, rub);
+}
+lume3dof_destroy(f);
+```
+
+完整示例见 `examples/basic_c.c`。
+
+## 构建与验证
+
+```sh
+# 主机构建并运行 16 项原生自测与示例（BUILD_DIR 为源码目录外的绝对路径）
+bash verify.sh /tmp/lume3dof-build
+
+# 可选：下载固定版本并校验 SHA-256 的 BROAD 光学真值数据，运行 19 段对照实验
+# 需要 Python 3 + numpy / scipy / h5py
+python3 tests/fetch_broad.py /tmp/broad-data
+bash verify.sh /tmp/lume3dof-build /tmp/broad-data
+
+python3 tests/fetch_broad.py --holdout /tmp/broad-holdout
+python3 tests/benchmark.py /tmp/lume3dof-build/liblume3dof.so /tmp/broad-holdout
+```
+
+默认编译动态库；需要静态库时在 CMake 传 `-DLUME3DOF_BUILD_SHARED=OFF`。
+
+## 实验摘要
+
+在 BROAD 公开光学动捕数据集（11 段主集 710,771 样本 + 8 段留出集 562,670 样本，[Laidig et al., 2021](https://doi.org/10.3390/data6070072)）上对照独立实现的 Mahony-P 与旧版 0.75°/s 零偏门槛，并注入消费级 MEMS 常见出厂零偏。下表为各段运动期间 p95 误差的中位数（仅在 t=0 对齐一次初始航向，过程不再按真值回正）：
+
+| 数据集与注入出厂零偏 | lume3dof（倾斜 / 航向 p95） | 旧 0.75°/s 门槛（倾斜 / 航向 p95） | Mahony-P（倾斜 / 航向 p95） |
+|---|---:|---:|---:|
+| 主集 11 段 · 0.00°/s | 1.13° / 4.67° | 1.13° / 4.67° | 2.44° / 33.81° |
+| 主集 11 段 · 1.12°/s | 1.13° / 5.48° | 4.04° / 47.72° | 2.95° / 47.48° |
+| 主集 11 段 · 1.80°/s | 1.14° / 7.05° | 3.20° / 165.37° | 2.90° / 165.53° |
+| 主集 11 段 · 2.38°/s | 1.10° / 7.05° | 6.33° / 165.37° | 4.54° / 165.24° |
+| 留出 8 段 · 0.00°/s | 0.78° / 6.09° | 0.78° / 6.09° | 2.24° / 49.46° |
+| 留出 8 段 · 1.80°/s | 0.78° / 8.78° | 2.83° / 173.31° | 2.71° / 173.32° |
+
+跨平台实测（同一段 102,678 样本二进制回放，每平台连续跑 5 轮）：
+
+- Linux x86-64（GCC 13.3）：16 项自测与 ASan/UBSan 通过；单次 `lume3dof_update` 均耗中位 0.236 µs（范围 0.173–0.522 µs）。
+- macOS ARM64（AppleClang 21）：16 项自测、静态库与 ASan/UBSan 通过；与 Linux 最大角差 0.000003°；单次均耗中位 0.138 µs（0.135–0.143 µs）。
+- RK3566 Android 11 ARM64（NDK 29，`liblume3dof.so` 25 KB）：16 项板端自测通过；与 Linux 最大角差 0.000003°；单次均耗中位 0.932 µs（0.895–0.991 µs），p99 落在 1 µs 桶。
+
+完整逐段指标、延迟分布与实测限制见 [BENCHMARK.md](BENCHMARK.md)。
+
+## 已知边界
+
+- 仅靠六轴陀螺仪和加速度计，没有绝对北向参考，长期使用仍有缓慢航向漂移；极慢且持续的纯水平旋转在首次锁偏前与陀螺零偏在物理上不可区分。
+- 零偏估计依赖自然使用中的短暂静置（约 1.5 s）；如果上电后持续剧烈运动且从未停顿，`LUME3DOF_BIAS` 不会置位。
+- 剧烈平移段仍有尾部倾斜误差（BROAD 15 号剧烈平移段倾斜 p95 为 12.21°），快速转动段亦有尾部航向误差（08 号段 27.24°）。
+- 惯性系重力低通的思路参考 [Laidig & Seel, VQF (2023)](https://doi.org/10.1016/j.inffus.2022.10.014)，本仓库为独立 C99 实现，不包含上游 VQF 代码，也没有把上游 VQF 或 x-io Fusion 的分数混入评测。

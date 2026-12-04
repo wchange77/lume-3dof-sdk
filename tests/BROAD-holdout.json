@@ -1,0 +1,38 @@
+{
+  "source": "https://api.github.com/repos/dlaidig/broad",
+  "revision": "7e2f8189bb4a3ac91eae32c69b6bc87f08a6e2ad",
+  "trials": [
+    {
+      "name": "02_undisturbed_slow_rotation_B.hdf5",
+      "sha256": "33ed3432ece89cfbd8c5c069a176106a05dad019302759353244c71d70d7e5f5"
+    },
+    {
+      "name": "05_undisturbed_slow_rotation_with_breaks_B.hdf5",
+      "sha256": "d74cc90958fc05a9fc1a6d58465a62c75a61f205a75ea2e6207ef37d7b1c89a7"
+    },
+    {
+      "name": "08_undisturbed_fast_rotation_with_breaks_A.hdf5",
+      "sha256": "434003d6e1bcd95bd24cbad1d4157b999c8be5063918d81f7f489e47fe3f0306"
+    },
+    {
+      "name": "13_undisturbed_slow_translation_with_breaks_A.hdf5",
+      "sha256": "85d0e3236ec3c49ffc66d6cdb307a318f36cacd9834e75a7064090c66661c959"
+    },
+    {
+      "name": "17_undisturbed_fast_translation_with_breaks_A.hdf5",
+      "sha256": "18f221e0ae4fef22ee7194ee8057fc25023e0b0ff9dfc898199c83d2c1f423e0"
+    },
+    {
+      "name": "20_undisturbed_slow_combined_360s.hdf5",
+      "sha256": "8a2b5a270d791fa19b40e7557c8240485a87ff1d7b1b77eef569c491dcb17ac0"
+    },
+    {
+      "name": "25_disturbed_tapping_B.hdf5",
+      "sha256": "d6d9b55c5c84821eaaae96d93cc857b852af24fcb7c93a5fa98b7e6c1e9cae5d"
+    },
+    {
+      "name": "38_disturbed_office_B.hdf5",
+      "sha256": "62f241227ebbabe619ea6bdf57072886b4fa3c8a2829ef197d5e69708cf1e515"
+    }
+  ]
+}

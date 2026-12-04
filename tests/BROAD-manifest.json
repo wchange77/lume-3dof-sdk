@@ -1,0 +1,50 @@
+{
+  "source": "https://api.github.com/repos/dlaidig/broad",
+  "revision": "7e2f8189bb4a3ac91eae32c69b6bc87f08a6e2ad",
+  "trials": [
+    {
+      "name": "01_undisturbed_slow_rotation_A.hdf5",
+      "sha256": "46b3e75599d9783077d64245ddd1e898e8b3e813443aff13dc50698bc9f89ad0"
+    },
+    {
+      "name": "04_undisturbed_slow_rotation_with_breaks_A.hdf5",
+      "sha256": "3344d72a076342a1245aee89c7e3ec90338952440c0a5088d476f5935959e937"
+    },
+    {
+      "name": "06_undisturbed_fast_rotation_A.hdf5",
+      "sha256": "064c47668570f1d8234956fe45922af2ec6ef6bbf64fd3bb27d642f745109574"
+    },
+    {
+      "name": "11_undisturbed_slow_translation_B.hdf5",
+      "sha256": "ea4ecb8a27d040cecdfb97cdee45023ea461e065bfc402ce7fe6a7c9a0f325e0"
+    },
+    {
+      "name": "15_undisturbed_fast_translation_A.hdf5",
+      "sha256": "77112d2218c27331ca41eb615450ad9cd67e8385cb0e46e5eda5b5a6d0dd2daf"
+    },
+    {
+      "name": "19_undisturbed_slow_combined_240s.hdf5",
+      "sha256": "cbd66c71dafed82b0daa93cdd3f1238e06aa2ca9270affce6c1cd651a15708f0"
+    },
+    {
+      "name": "21_undisturbed_fast_combined.hdf5",
+      "sha256": "cb8d8d5cf8ddc78d25d53c32ed65e76e26a1394b53e41b04000d54fe69becd99"
+    },
+    {
+      "name": "24_disturbed_tapping_A.hdf5",
+      "sha256": "6ede0072e95814b561e2c86f8f10fe9f6c79a68a0880d4ca32578fd646ae3bfd"
+    },
+    {
+      "name": "26_disturbed_phone_vibration_A.hdf5",
+      "sha256": "01e950a1d2c16558567f76a9cebf407bb79f65af8883a35265c79d3f3dc56c99"
+    },
+    {
+      "name": "37_disturbed_office_A.hdf5",
+      "sha256": "3531bd23b50bc8e3ad1b12ed05da7ca39fdca6b9036a3ec606bc6db70c665c49"
+    },
+    {
+      "name": "39_disturbed_mixed.hdf5",
+      "sha256": "cbda4b1e184845fb15988a7df208bff9faef947fa21d3fd414e82e67c36e36a0"
+    }
+  ]
+}
