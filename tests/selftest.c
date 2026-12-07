@@ -104,6 +104,60 @@ static int slow_turn(lume3dof *f, double *metric) {
     return !(p.flags & LUME3DOF_REST) && *metric < 0.1;
 }
 
+/* A head that only looks still: its rate wanders slowly around zero. That is motion, not bias. */
+static int wandering_head(lume3dof *f, double *metric) {
+    lume3dof_sample s = upright();
+    lume3dof_pose p;
+    double yaw = 0.0;
+    for (int i = 0; i < 30000; ++i) {
+        const double t = i * (k_sample_ns * 1e-9);
+        s.gyro[2] = 0.3 * k_rad * sin(2.0 * 3.141592653589793 * t / 6.0);
+        if (feed(f, &s, &p)) return 0;
+        yaw += s.gyro[2] * (k_sample_ns * 1e-9);
+    }
+    *metric = angle_error(&p, cos(yaw * 0.5), 0, 0, sin(yaw * 0.5));
+    return !(p.flags & LUME3DOF_BIAS) && *metric < 0.1;
+}
+
+/* A slow steady turn right after start is taken as bias; once the sensor sits truly still for 30 s
+ * the wrong estimate is replaced instead of locking in drift forever. */
+static int wrong_bias_recovers(lume3dof *f, double *metric) {
+    lume3dof_sample s = upright();
+    lume3dof_pose p;
+    s.gyro[2] = 0.5 * k_rad;
+    for (int i = 0; i < 1500; ++i) {
+        if (feed(f, &s, &p)) return 0;
+    }
+    s.gyro[2] = 0.0;
+    for (int i = 0; i < 20000; ++i) {
+        if (feed(f, &s, &p)) return 0;
+    }
+    const lume3dof_pose before = p;
+    for (int i = 0; i < 10000; ++i) {
+        if (feed(f, &s, &p)) return 0;
+    }
+    *metric = angle_error(&p, before.wxyz[0], before.wxyz[1], before.wxyz[2], before.wxyz[3]);
+    return (p.flags & LUME3DOF_REST) && *metric < 0.05;
+}
+
+/* Taking glasses off and putting them back on restarts pose while keeping learned bias. */
+static int restart_keeps_bias(lume3dof *f, double *metric) {
+    lume3dof_sample s = upright();
+    lume3dof_pose p;
+    s.gyro[2] = 0.3 * k_rad;
+    for (int i = 0; i < 2500; ++i) {
+        if (feed(f, &s, &p)) return 0;
+    }
+    if (!(p.flags & LUME3DOF_BIAS)) return 0;
+    lume3dof_restart(f);
+    if (lume3dof_read(f, &p) != LUME3DOF_NOT_READY) return 0;
+    for (int i = 0; i < 2500; ++i) {
+        if (feed(f, &s, &p)) return 0;
+    }
+    *metric = angle_error(&p, 1, 0, 0, 0);
+    return (p.flags & LUME3DOF_BIAS) && *metric < 0.01;
+}
+
 static void known_gravity(lume3dof_sample *s, double a) {
     const double c = cos(a), k = 1.0 - c, t = sin(a);
     s->accel[0] = k_g * (-0.8 * t);
@@ -502,7 +556,10 @@ int lume3dof_selftest(char *out, size_t capacity) {
         {"45 deg mount recenter", "deg", tilted_mount_full_recenter},
         {"HID match and codec", "err", hid_descriptors_and_codec},
         {"HID 900kHz clock/arbiter", "ms", hid_900khz_clock_and_arbiter},
-        {"wear 45 deg + empty watch", "ev", wear_detector_45deg_and_empty}
+        {"wear 45 deg + empty watch", "ev", wear_detector_45deg_and_empty},
+        {"wandering head not bias", "deg", wandering_head},
+        {"wrong bias recovers (30s)", "deg", wrong_bias_recovers},
+        {"restart keeps bias", "deg", restart_keeps_bias}
     };
     int failed = 0;
     size_t used = 0;

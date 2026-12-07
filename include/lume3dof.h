@@ -53,6 +53,9 @@ LUME3DOF_API uint32_t lume3dof_abi_version(void);
 LUME3DOF_API lume3dof *lume3dof_create(void);
 LUME3DOF_API void lume3dof_destroy(lume3dof *state);
 LUME3DOF_API void lume3dof_reset(lume3dof *state);
+/* Like lume3dof_reset, but retains a previously learned gyroscope zero-bias estimate
+ * (for unplug/replug or taking glasses off and putting them back on). */
+LUME3DOF_API void lume3dof_restart(lume3dof *state);
 LUME3DOF_API int lume3dof_update(lume3dof *state, const lume3dof_sample *sample, lume3dof_pose *out);
 LUME3DOF_API int lume3dof_read(const lume3dof *state, lume3dof_pose *out);
 

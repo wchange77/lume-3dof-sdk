@@ -15,9 +15,9 @@ static const quat k_identity = {1, 0, 0, 0};
 
 struct lume3dof {
     quat gyro_q, tilt_q, origin, mount;
-    vec accel_lp, accel_lp2, rest_accel, gyro_lp, bias;
+    vec accel_lp, accel_lp2, rest_accel, gyro_lp, bias, rest_rate, rest_sum;
     uint64_t time;
-    double rest_seconds;
+    double rest_seconds, still_seconds;
     uint32_t flags;
     int started, accel_ready, gyro_ready;
 };
@@ -97,6 +97,15 @@ void lume3dof_reset(lume3dof *f) {
             .mount = k_identity
         };
     }
+}
+
+void lume3dof_restart(lume3dof *f) {
+    if (!f) return;
+    const vec bias = f->bias;
+    const uint32_t known = f->flags & LUME3DOF_BIAS;
+    lume3dof_reset(f);
+    f->bias = bias;
+    f->flags = known;
 }
 
 int lume3dof_read(const lume3dof *f, lume3dof_pose *out) {
@@ -189,6 +198,12 @@ static void update_gravity(lume3dof *f, vec accel, double magnitude, double dt) 
     f->flags |= LUME3DOF_GRAVITY;
 }
 
+/* Bias is learned only while the sensor itself holds truly still: its low-passed rate stays
+ * within 0.05 deg/s of where the still stretch began (a head that merely looks still wanders
+ * slowly, whereas a resting device does not), and the estimate is the mean over that stretch.
+ * Factory MEMS offsets up to 3.0 deg/s remain accepted; a held estimate is refined while it
+ * agrees with readings, and if the sensor sits truly still for 30 s while disagreeing, the
+ * stale/wrong estimate is replaced instead of staying locked forever. */
 static void update_bias(lume3dof *f, vec gyro, vec accel, double magnitude, double dt) {
     if (!f->gyro_ready) {
         f->gyro_lp = gyro;
@@ -196,43 +211,47 @@ static void update_bias(lume3dof *f, vec gyro, vec accel, double magnitude, doub
     } else {
         f->gyro_lp = add(f->gyro_lp, scale(sub(gyro, f->gyro_lp), -expm1(-dt / 0.18)));
     }
-    const vec mean_rate = sub(f->gyro_lp, f->bias);
     const vec variation = sub(gyro, f->gyro_lp);
-    const vec instant_rate = sub(gyro, f->bias);
-    const double mean_sq = dot(mean_rate, mean_rate);
     const double var_sq = dot(variation, variation);
-    const int bias_locked = (f->flags & LUME3DOF_BIAS) != 0;
+    const double max_bias_rad = k_bias_max_deg_s * k_rad;
 
-    /* Before first bias lock, accept factory MEMS gyro offsets up to 3.0 deg/s while
-     * keeping the same DC-invariant jitter and accelerometer-stability stillness gates. */
-    const double still_rate = (bias_locked ? 0.24 : k_bias_max_deg_s) * k_rad;
-
-    if ((bias_locked && dot(instant_rate, instant_rate) > (0.44 * k_rad) * (0.44 * k_rad)) ||
-        mean_sq > still_rate * still_rate ||
+    if (dot(f->gyro_lp, f->gyro_lp) > max_bias_rad * max_bias_rad ||
         var_sq > (0.85 * k_rad) * (0.85 * k_rad) ||
         fabs(magnitude - k_gravity) >= 0.45) {
-        f->rest_seconds = 0;
+        f->rest_seconds = f->still_seconds = 0.0;
         return;
     }
     const vec change = sub(accel, f->rest_accel);
-    if (f->rest_seconds == 0 || dot(change, change) > 0.36) {
+    const vec wander = sub(f->gyro_lp, f->rest_rate);
+    if (f->still_seconds == 0.0 || dot(change, change) > 0.36 ||
+        dot(wander, wander) > (0.05 * k_rad) * (0.05 * k_rad)) {
         f->rest_accel = accel;
-        f->rest_seconds = 0;
+        f->rest_rate = f->gyro_lp;
+        f->rest_sum = (vec){0, 0, 0};
+        f->rest_seconds = f->still_seconds = 0.0;
     }
-    f->rest_seconds = fmin(1.5, f->rest_seconds + dt);
-    if (f->rest_seconds >= 1.5) {
-        const double limit = k_bias_max_deg_s * k_rad;
-        if (bias_locked) {
-            const double alpha = -expm1(-dt / 0.5);
-            f->bias = add(f->bias, scale(sub(f->gyro_lp, f->bias), alpha));
-        } else {
-            f->bias = f->gyro_lp;
-        }
-        f->bias.x = clamp_d(f->bias.x, -limit, limit);
-        f->bias.y = clamp_d(f->bias.y, -limit, limit);
-        f->bias.z = clamp_d(f->bias.z, -limit, limit);
-        f->flags |= LUME3DOF_BIAS | LUME3DOF_REST;
+    f->rest_sum = add(f->rest_sum, scale(gyro, dt));
+    f->still_seconds += dt;
+    const vec mean = scale(f->rest_sum, 1.0 / f->still_seconds);
+    const vec mean_rate = sub(f->gyro_lp, f->bias);
+    const vec instant_rate = sub(gyro, f->bias);
+    const int bias_locked = (f->flags & LUME3DOF_BIAS) != 0;
+    const int agrees = !bias_locked ||
+        (dot(mean_rate, mean_rate) <= (0.24 * k_rad) * (0.24 * k_rad) &&
+         dot(instant_rate, instant_rate) <= (0.44 * k_rad) * (0.44 * k_rad));
+    f->rest_seconds = agrees ? f->rest_seconds + dt : 0.0;
+    if (f->still_seconds >= 30.0 || (!bias_locked && f->rest_seconds >= 1.5)) {
+        f->bias = mean;
+    } else if (f->rest_seconds >= 1.5) {
+        const double alpha = -expm1(-dt / 0.5);
+        f->bias = add(f->bias, scale(sub(mean, f->bias), alpha));
+    } else {
+        return;
     }
+    f->bias.x = clamp_d(f->bias.x, -max_bias_rad, max_bias_rad);
+    f->bias.y = clamp_d(f->bias.y, -max_bias_rad, max_bias_rad);
+    f->bias.z = clamp_d(f->bias.z, -max_bias_rad, max_bias_rad);
+    f->flags |= LUME3DOF_BIAS | LUME3DOF_REST;
 }
 
 int lume3dof_update(lume3dof *f, const lume3dof_sample *sample, lume3dof_pose *out) {
@@ -246,7 +265,7 @@ int lume3dof_update(lume3dof *f, const lume3dof_sample *sample, lume3dof_pose *o
     f->started = 1;
     f->flags &= ~(LUME3DOF_GRAVITY | LUME3DOF_REST);
     if (dt > 0.100000001) {
-        f->rest_seconds = 0;
+        f->rest_seconds = f->still_seconds = 0.0;
         f->accel_ready = f->gyro_ready = 0;
         f->flags |= LUME3DOF_GAP;
         return lume3dof_read(f, out);
