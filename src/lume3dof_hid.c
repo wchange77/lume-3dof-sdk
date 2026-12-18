@@ -10,6 +10,7 @@ static const double k_deg_to_rad = 0.017453292519943295;
 
 static const uint8_t k_cmd_report_data_type = 0x17;
 static const uint8_t k_report_type_agm = 0x01;
+static const uint8_t k_report_type_agm_uncal = 0x14;
 
 static const double k_max_raw_accel_abs = 200.0;
 static const double k_min_raw_accel_norm = 0.05;
@@ -184,6 +185,11 @@ uint8_t lume3dof_hid_checksum8(const uint8_t *bytes, size_t len) {
 }
 
 void lume3dof_hid_build_enable_agm(uint8_t sequence, uint8_t out_packet[24]) {
+    lume3dof_hid_build_set_report_type(sequence, k_report_type_agm, out_packet);
+}
+
+void lume3dof_hid_build_set_report_type(
+    uint8_t sequence, uint8_t report_type, uint8_t out_packet[24]) {
     if (!out_packet) return;
     memset(out_packet, 0, LUME3DOF_HID_CMD_PACKET);
     out_packet[0] = 0x05;
@@ -192,14 +198,33 @@ void lume3dof_hid_build_enable_agm(uint8_t sequence, uint8_t out_packet[24]) {
     out_packet[3] = 0x01;
     out_packet[4] = k_cmd_report_data_type;
     out_packet[5] = sequence;
-    out_packet[6] = k_report_type_agm;
+    out_packet[6] = report_type;
     out_packet[LUME3DOF_HID_CMD_PACKET - 1] =
         lume3dof_hid_checksum8(out_packet, LUME3DOF_HID_CMD_PACKET - 1);
+}
+
+void lume3dof_hid_build_enable_uncal(uint8_t sequence, uint8_t out_packet[24]) {
+    lume3dof_hid_build_set_report_type(sequence, k_report_type_agm_uncal, out_packet);
 }
 
 int lume3dof_hid_is_enable_agm_ack(const uint8_t *packet, size_t len) {
     if (!packet || len < 7) return 0;
     return (packet[0] != 0 || packet[1] != 0) && packet[6] == k_report_type_agm;
+}
+
+int lume3dof_hid_is_set_report_type_ack(
+    const uint8_t *packet, size_t len, uint8_t report_type) {
+    if (!packet || len < LUME3DOF_HID_CMD_PACKET) return 0;
+    return packet[0] == 0x05 && packet[1] == 0xAA && packet[2] >= 1 &&
+           packet[3] == 0x03 && packet[4] == k_cmd_report_data_type &&
+           packet[6] == report_type &&
+           lume3dof_hid_checksum8(packet, LUME3DOF_HID_CMD_PACKET - 1) ==
+               packet[LUME3DOF_HID_CMD_PACKET - 1];
+}
+
+int lume3dof_hid_is_enable_uncal_ack(const uint8_t *packet, size_t len) {
+    return lume3dof_hid_is_set_report_type_ack(
+        packet, len, k_report_type_agm_uncal);
 }
 
 void lume3dof_hid_decoder_init(lume3dof_hid_decoder *dec) {
@@ -213,10 +238,10 @@ double lume3dof_hid_tick_rate_hz(const lume3dof_hid_decoder *dec) {
     return 1e9 / dec->ns_per_tick;
 }
 
-static int check_checksum(lume3dof_hid_decoder *dec, const uint8_t *pkt) {
+static int check_checksum(lume3dof_hid_decoder *dec, const uint8_t *pkt, size_t len) {
     if (dec->checksum_policy == LUME3DOF_CSUM_DISABLED) return 1;
-    const uint8_t expected = pkt[LUME3DOF_HID_AGM_PACKET - 1];
-    const uint8_t computed = lume3dof_hid_checksum8(pkt, LUME3DOF_HID_AGM_PACKET - 1);
+    const uint8_t expected = pkt[len - 1];
+    const uint8_t computed = lume3dof_hid_checksum8(pkt, len - 1);
     if (computed == expected) {
         if (dec->checksum_policy == LUME3DOF_CSUM_PROBING) {
             dec->checksum_mismatches = 0;
@@ -454,7 +479,7 @@ int lume3dof_hid_decode(
     lume3dof_hid_sample *out) {
     if (!dec || !packet || !out || len < LUME3DOF_HID_AGM_PACKET) return 0;
     if (packet[0] != LUME3DOF_HID_AGM_REPORT_ID) return 0;
-    if (!check_checksum(dec, packet)) return 0;
+    if (!check_checksum(dec, packet, LUME3DOF_HID_AGM_PACKET)) return 0;
 
     const int le = resolve_byte_order(dec, packet);
     if (le < 0) return 0;
@@ -498,6 +523,52 @@ int lume3dof_hid_decode(
     if (!advance_timestamp(dec, raw_ts, raw_counter, recv_ns, &sample_ns)) return 0;
     s.time_ns = sample_ns;
 
+    *out = (lume3dof_hid_sample){
+        .sample = s,
+        .mag = {(double)raw_mx, (double)raw_my, (double)raw_mz},
+        .raw_timestamp = raw_ts,
+        .raw_counter = raw_counter
+    };
+    return 1;
+}
+
+int lume3dof_hid_decode_agm_uncal(
+    lume3dof_hid_decoder *dec,
+    const uint8_t *packet,
+    size_t len,
+    uint64_t recv_ns,
+    lume3dof_hid_sample *out) {
+    if (!dec || !packet || !out || len < LUME3DOF_HID_AGM_UNCAL_PACKET) return 0;
+    if (packet[0] != LUME3DOF_HID_AGM_UNCAL_REPORT_ID) return 0;
+    if (!check_checksum(dec, packet, LUME3DOF_HID_AGM_UNCAL_PACKET)) return 0;
+
+    const float raw_ax = read_f32(packet + 9, 1);
+    const float raw_ay = read_f32(packet + 13, 1);
+    const float raw_az = read_f32(packet + 17, 1);
+    const float raw_gx = read_f32(packet + 21, 1);
+    const float raw_gy = read_f32(packet + 25, 1);
+    const float raw_gz = read_f32(packet + 29, 1);
+    const float raw_mx = read_f32(packet + 33, 1);
+    const float raw_my = read_f32(packet + 37, 1);
+    const float raw_mz = read_f32(packet + 41, 1);
+    if (!plausible_agm_floats(raw_ax, raw_ay, raw_az, raw_gx, raw_gy, raw_gz)) return 0;
+
+    lume3dof_sample s = {
+        .time_ns = 0,
+        .gyro = {(double)raw_gx * k_deg_to_rad,
+                 (double)raw_gy * k_deg_to_rad,
+                 (double)raw_gz * k_deg_to_rad},
+        .accel = {(double)raw_ax * k_gravity,
+                  (double)raw_ay * k_gravity,
+                  (double)raw_az * k_gravity}
+    };
+    if (!valid_imu_vec(&s)) return 0;
+
+    const uint16_t raw_counter = packet[1];
+    const uint32_t raw_ts = read_u32(packet + 2, 1);
+    uint64_t sample_ns = 0;
+    if (!advance_timestamp(dec, raw_ts, raw_counter, recv_ns, &sample_ns)) return 0;
+    s.time_ns = sample_ns;
     *out = (lume3dof_hid_sample){
         .sample = s,
         .mag = {(double)raw_mx, (double)raw_my, (double)raw_mz},

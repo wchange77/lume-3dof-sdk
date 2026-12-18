@@ -49,6 +49,14 @@ if(LUME3DOF_BUILD_EXAMPLES)
     target_compile_options(lume3dof_basic_example PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_link_libraries(lume3dof_basic_example PRIVATE m)
   endif()
+
+  # Replay a timestamped Report-7 hex capture exported by firmware/aoc_aca5251_hid.py.
+  add_executable(lume3dof_replay_agm_uncal examples/replay_agm_uncal.c)
+  target_link_libraries(lume3dof_replay_agm_uncal PRIVATE lume3dof)
+  if(NOT MSVC)
+    target_compile_options(lume3dof_replay_agm_uncal PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(lume3dof_replay_agm_uncal PRIVATE m)
+  endif()
 endif()
 
 install(TARGETS lume3dof LIBRARY DESTINATION lib RUNTIME DESTINATION bin ARCHIVE DESTINATION lib)

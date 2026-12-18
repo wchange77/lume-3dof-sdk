@@ -20,7 +20,12 @@ enum {
     LUME3DOF_HID_IMU_MAX_INTERVAL_MS = 4,
     LUME3DOF_HID_CMD_PACKET = 24,
     LUME3DOF_HID_AGM_PACKET = 50,
-    LUME3DOF_HID_AGM_REPORT_ID = 0x02
+    LUME3DOF_HID_AGM_REPORT_ID = 0x02,
+    /* AGM UnCal: raw accelerometer/gyroscope/magnetometer, before bias removal. */
+    LUME3DOF_HID_AGM_UNCAL_PACKET = 46,
+    LUME3DOF_HID_AGM_UNCAL_REPORT_ID = 0x07,
+    LUME3DOF_HID_REPORT_TYPE_AGM_CAL = 0x01,
+    LUME3DOF_HID_REPORT_TYPE_AGM_UNCAL = 0x14
 };
 
 typedef enum {
@@ -115,11 +120,31 @@ LUME3DOF_API int lume3dof_hid_match_interfaces(
 LUME3DOF_API uint8_t lume3dof_hid_checksum8(const uint8_t *bytes, size_t len);
 LUME3DOF_API void lume3dof_hid_build_enable_agm(uint8_t sequence, uint8_t out_packet[24]);
 LUME3DOF_API int lume3dof_hid_is_enable_agm_ack(const uint8_t *packet, size_t len);
+/* Builds SET_REPORT_DATA_TYPE for firmware exposing the 24-byte vendor command channel.
+ * 0x01 selects calibrated Report 2 (HID:AGM); 0x14 selects uncalibrated Report 7
+ * (HID:AGM UnCal) so the caller can learn gyro bias without double compensation. */
+LUME3DOF_API void lume3dof_hid_build_set_report_type(
+    uint8_t sequence, uint8_t report_type, uint8_t out_packet[24]);
+LUME3DOF_API void lume3dof_hid_build_enable_uncal(uint8_t sequence, uint8_t out_packet[24]);
+LUME3DOF_API int lume3dof_hid_is_set_report_type_ack(
+    const uint8_t *packet, size_t len, uint8_t report_type);
+LUME3DOF_API int lume3dof_hid_is_enable_uncal_ack(const uint8_t *packet, size_t len);
 
 LUME3DOF_API void lume3dof_hid_decoder_init(lume3dof_hid_decoder *dec);
 /* Decodes one 50+ byte AGM HID input packet (Report ID 0x02).
  * Returns 1 when a valid sample is written to out, 0 when skipped/dropped. */
 LUME3DOF_API int lume3dof_hid_decode(
+    lume3dof_hid_decoder *dec,
+    const uint8_t *packet,
+    size_t len,
+    uint64_t recv_ns,
+    lume3dof_hid_sample *out);
+/* Decodes one 46-byte uncalibrated AGM input report (Report ID 0x07):
+ * byte 1 = 8-bit sequence counter, bytes 2..5 = LE hardware timestamp (ticks),
+ * bytes 9..44 = accel(g), gyro(deg/s), mag(uT) as nine LE float32 values,
+ * byte 45 = 8-bit sum checksum. Feed these raw values to lume3dof_update so
+ * lume3dof learns bias itself. Use a fresh decoder after switching report types. */
+LUME3DOF_API int lume3dof_hid_decode_agm_uncal(
     lume3dof_hid_decoder *dec,
     const uint8_t *packet,
     size_t len,

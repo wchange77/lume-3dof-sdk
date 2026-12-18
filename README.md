@@ -5,7 +5,7 @@
 分成三个独立头文件，可以只接核心解算，也可以按需用后两层：
 
 - `include/lume3dof.h`：惯性系重力低通 + 静止零偏估计的 3DoF 姿态融合、偏航回正与全姿态安装倾角回正、ENU/RUB 坐标换算。
-- `include/lume3dof_hid.h`：按 USB HID 描述符特征匹配通用 6-DoF AGM 报告（不写死厂商 VID/PID）、端序与校验和自探测、非 1 MHz 硬件时钟动态标定、计数补齐与单调时间戳仲裁。
+- `include/lume3dof_hid.h`：按 USB HID 描述符特征匹配通用 6-DoF AGM 报告（不写死厂商 VID/PID）、端序与校验和自探测、非 1 MHz 硬件时钟动态标定、计数补齐与单调时间戳仲裁；另支持 ACA5251 的原始九轴 Report 7（`HID:AGM UnCal`）命令与解码。
 - `include/lume3dof_wear.h`：桌面静置/佩戴检测、一次性的摘戴宽限重对齐，以及视线长时间偏离工作区后的空视回正。
 
 ## 实机问题修正
@@ -15,6 +15,22 @@
 1. 陀螺仪出厂零偏与防误学漂移：首次锁偏前允许最高 3.0°/s 出厂零偏，但要求低通角速度相对静止起点漂移不超过 0.05°/s 才算传感器真正静止，并以整段均值作为零偏估计（避免戴在头上时的微弱慢晃被误学成零偏）；已有零偏只在一致时微调，若真静止满 30 s 仍对不上则自动替换而非永久锁死。同时新增 `lume3dof_restart`（重新戴上/拔插时重置姿态但保留已学到的零偏，ABI 保持 1）。
 2. 眉梁 PCB 常带 15°–45° 物理装配俯仰角：新增 `lume3dof_recenter_full`，直接记录传感器到头部的刚体变换，任意装配倾角下纯水平转头不串出侧倾；佩戴检测的直立判据改为可配锥角（默认 60°），45° 装配角不再误判为未佩戴。
 3. USB HID 实时流易被异常字段或时钟偏差卡死：解码器不再因磁力计超限丢弃六轴帧（桌面金属附近不影响 6-DoF），按主机单调时钟动态标定非 1 MHz 硬件计数器（例如 900 kHz MCU 时钟），时间戳偶发重复时借 16 位包序号平滑补齐；仲裁器在批量取包时保留超过 1 ms 的队列延迟，避免把积压包压成微秒级 `dt`。
+
+## ACA5251 原始陀螺输出与固件资料
+
+针对 AOC ACA5251（USB `0483:5743`，固件 `1.05.801`）的实测见
+[firmware/README.md](firmware/README.md)：物理按键可进入 STM32 ROM DFU 只读提取
+512 KiB Flash；原厂固件自带隐藏 HID 命令 `SET_REPORT_DATA_TYPE`，设为 `0x14`
+（`HID:AGM UnCal`）后输出未扣零偏的 **Report 7（46 字节，约 500 Hz）**。
+
+本库新增 `lume3dof_hid_build_enable_uncal()`、`lume3dof_hid_is_enable_uncal_ack()` 和
+`lume3dof_hid_decode_agm_uncal()`。用真实 5 秒原始抓包回放（`lume3dof_replay_agm_uncal`），
+2501 帧全部被接受，SDK 自己学到陀螺零偏约 `[-1.322, -0.415, -0.807] °/s`，与固件
+bias 读数一致。这样主机侧就能让 LUME 自己估计零偏，不再在已校准的 Report 2 上重复扣除。
+
+`lume3dof` 核心已用 ARM GCC 交叉编译到 Cortex-M4F（`-Os` 目标文件约 7.8 KiB，全库三层
+约 16.2 KiB），但完整可刷固件尚需厂商源码/链接脚本与片上移植；SDK 本身不是可直接烧写的
+镜像。可行性、限制与移植清单见 [firmware/README.md](firmware/README.md)。
 
 ## 坐标系与接口
 
@@ -49,8 +65,11 @@ lume3dof_destroy(f);
 ## 构建与验证
 
 ```sh
-# 主机构建并运行 19 项原生自测与示例（BUILD_DIR 为源码目录外的绝对路径）
+# 主机构建并运行 20 项原生自测与示例（BUILD_DIR 为源码目录外的绝对路径）
 bash verify.sh /tmp/lume3dof-build
+
+# 可选：回放真实的 ACA5251 原始 Report 7 抓包，查看 lume3dof 学到的零偏
+/tmp/lume3dof-build/lume3dof_replay_agm_uncal firmware/evidence/agm-uncal-report7-5s.log
 
 # 可选：下载固定版本并校验 SHA-256 的 BROAD 光学真值数据，运行 19 段对照实验
 # 需要 Python 3 + numpy / scipy / h5py

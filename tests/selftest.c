@@ -418,6 +418,86 @@ static int hid_900khz_clock_and_arbiter(lume3dof *f, double *metric) {
     return t0 == 1002000000ull && t1 == 1004000000ull;
 }
 
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int pack_hex(const char *hex, uint8_t *out, size_t bytes) {
+    if (!hex || !out || strlen(hex) != bytes * 2) return 0;
+    for (size_t i = 0; i < bytes; ++i) {
+        const int hi = hex_nibble(hex[2 * i]);
+        const int lo = hex_nibble(hex[2 * i + 1]);
+        if (hi < 0 || lo < 0) return 0;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 1;
+}
+
+static int hid_agm_uncal_report7(lume3dof *f, double *metric) {
+    (void)f;
+    *metric = 0.0;
+    uint8_t cmd[24];
+    lume3dof_hid_build_enable_uncal(0x2A, cmd);
+    if (cmd[0] != 0x05 || cmd[1] != 0xAA || cmd[2] != 1 || cmd[3] != 1 ||
+        cmd[4] != 0x17 || cmd[5] != 0x2A || cmd[6] != 0x14 || cmd[23] != 0x06) {
+        return 0;
+    }
+    uint8_t ack[24] = {0};
+    ack[0] = 0x05; ack[1] = 0xAA; ack[2] = 1; ack[3] = 3;
+    ack[4] = 0x17; ack[5] = 0x2A; ack[6] = 0x14;
+    ack[23] = lume3dof_hid_checksum8(ack, 23);
+    if (!lume3dof_hid_is_enable_uncal_ack(ack, sizeof(ack)) ||
+        !lume3dof_hid_is_set_report_type_ack(ack, sizeof(ack), 0x14) ||
+        lume3dof_hid_is_set_report_type_ack(ack, sizeof(ack), 0x01)) return 0;
+    ack[23] ^= 1;
+    if (lume3dof_hid_is_enable_uncal_ack(ack, sizeof(ack))) return 0;
+
+    /* Three real Report-7 frames captured from ACA5251 firmware 1.05.801. */
+    static const char *const frames[] = {
+        "0741834e8f11bc0bf20000a4bb000095bd002881bf00f2a8bf00d8d6be002c49bf"
+        "ee236dc328fe3042803123c1f2",
+        "074239568f11b60bf20000b4bb004095bd001481bf00eca9bf00c0dabe005043bf"
+        "8c7d6bc330fe2d4200cb2cc10a",
+        "0743ef5d8f11c20bf20000bcbb004095bd000c81bf00f2a8bf00c0dabe00084fbf"
+        "8c7d6bc330fe2d4200cb2cc19d"
+    };
+    uint8_t raw[64];
+    lume3dof_hid_decoder dec;
+    lume3dof_hid_decoder_init(&dec);
+    lume3dof_hid_sample hs;
+    for (uint32_t i = 0; i < 3; ++i) {
+        if (!pack_hex(frames[i], raw, LUME3DOF_HID_AGM_UNCAL_PACKET)) return 0;
+        const uint64_t recv = 1000000000ull + (uint64_t)i * 2000000ull;
+        if (!lume3dof_hid_decode_agm_uncal(&dec, raw, LUME3DOF_HID_AGM_UNCAL_PACKET, recv, &hs)) {
+            return 0;
+        }
+        if (i == 0) {
+            if (hs.raw_counter != 0x41 || hs.raw_timestamp != 0x118f4e83u ||
+                hs.sample.time_ns != 0) return 0;
+            if (fabs(hs.sample.accel[2] - (-1.009033203125 * k_g)) > 1e-6 ||
+                fabs(hs.sample.gyro[0] - (-1.31988525390625 * k_rad)) > 1e-9 ||
+                fabs(hs.mag[0] - (-237.14035034179688)) > 1e-6) return 0;
+        }
+    }
+    if (lume3dof_hid_tick_rate_hz(&dec) != 1000000.0) return 0;
+    raw[45] ^= 1; /* Corrupt raw-report checksum. */
+    if (lume3dof_hid_decode_agm_uncal(&dec, raw, LUME3DOF_HID_AGM_UNCAL_PACKET, 2000000000ull, &hs)) {
+        return 0;
+    }
+    raw[45] ^= 1; raw[0] = LUME3DOF_HID_AGM_REPORT_ID;
+    if (lume3dof_hid_decode_agm_uncal(&dec, raw, LUME3DOF_HID_AGM_UNCAL_PACKET, 2000000000ull, &hs)) {
+        return 0;
+    }
+    raw[0] = LUME3DOF_HID_AGM_UNCAL_REPORT_ID;
+    if (lume3dof_hid_decode_agm_uncal(&dec, raw, LUME3DOF_HID_AGM_UNCAL_PACKET - 1, 2000000000ull, &hs)) {
+        return 0;
+    }
+    return 1;
+}
+
 static int wear_detector_45deg_and_empty(lume3dof *f, double *metric) {
     (void)f;
     lume3dof_wear w;
@@ -556,6 +636,7 @@ int lume3dof_selftest(char *out, size_t capacity) {
         {"45 deg mount recenter", "deg", tilted_mount_full_recenter},
         {"HID match and codec", "err", hid_descriptors_and_codec},
         {"HID 900kHz clock/arbiter", "ms", hid_900khz_clock_and_arbiter},
+        {"HID AGM UnCal Report 7", "err", hid_agm_uncal_report7},
         {"wear 45 deg + empty watch", "ev", wear_detector_45deg_and_empty},
         {"wandering head not bias", "deg", wandering_head},
         {"wrong bias recovers (30s)", "deg", wrong_bias_recovers},
