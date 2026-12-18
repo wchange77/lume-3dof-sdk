@@ -25,12 +25,19 @@ USB，可进入 STM32 ROM DFU（`0483:df11`）只读提取 512 KiB Flash；原�
 **Report 7（46 字节，约 500 Hz）**。
 
 本库新增 `lume3dof_hid_build_enable_uncal()`、`lume3dof_hid_is_enable_uncal_ack()` 和
-`lume3dof_hid_decode_agm_uncal()`。用真实 5 秒原始抓包回放（`lume3dof_replay_agm_uncal`），
-2501 帧全部被接受，SDK 自己学到陀螺零偏约 `[-1.322, -0.415, -0.807] °/s`，与固件
-bias 读数一致。这样主机侧就能让 LUME 自己估计零偏，不再在已校准的 Report 2 上重复扣除。
+`lume3dof_hid_decode_agm_uncal()`。真实 **60 秒静置抓包**回放（`lume3dof_replay_agm_uncal`）：
+**30000/30000 帧全部被接受**，`flags=0x17`（`VALID | GRAVITY | BIAS | REST`，无 `GAP`），
+SDK 自己学到陀螺零偏约 `[-1.429, -0.320, -0.802] °/s`，锁偏后约 58.5 秒内偏航最大偏差
+**0.0247°**、终值 `-0.0193°`。5 秒抓包 2501/2501 帧同样通过（零偏约
+`[-1.322, -0.415, -0.807] °/s`，最大偏航偏差 `0.0168°`）。这样主机侧就能让 LUME
+自己估计零偏，不再在已校准的 Report 2 上重复扣除。
+
+长跑还发现 Report 7 字节 2..5 的厂商计时字段会抖动和回退：SDK 解码器不拿它积分，只作
+诊断字段保留；时间由可靠递增的 8 位帧序号与单调接收时钟合成，停流超过 100 ms 仍会正确
+置 `LUME3DOF_GAP`。细节见 [firmware/README.md](firmware/README.md)。
 
 `lume3dof` 核心已用 ARM GCC 交叉编译到 Cortex-M4F（`-Os` 目标文件约 7.8 KiB，全库三层
-约 16.2 KiB），但完整可刷固件尚需厂商源码/链接脚本与片上移植；SDK 本身不是可直接烧写的
+约 17.1 KiB），但完整可刷固件尚需厂商源码/链接脚本与片上移植；SDK 本身不是可直接烧写的
 镜像。可行性、限制与移植清单见 [firmware/README.md](firmware/README.md)。
 
 ### 用 LUME 长期稳住 3DoF 的推荐配置

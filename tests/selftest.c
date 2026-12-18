@@ -481,8 +481,18 @@ static int hid_agm_uncal_report7(lume3dof *f, double *metric) {
                 fabs(hs.sample.gyro[0] - (-1.31988525390625 * k_rad)) > 1e-9 ||
                 fabs(hs.mag[0] - (-237.14035034179688)) > 1e-6) return 0;
         }
+        if (hs.sample.time_ns != (uint64_t)i * k_sample_ns) return 0;
     }
-    if (lume3dof_hid_tick_rate_hz(&dec) != 1000000.0) return 0;
+    if (fabs(lume3dof_hid_sample_rate_hz(&dec) - 500.0) > 1e-9) return 0;
+    /* Bytes 2..5 jitter/backstep on real hardware. They are diagnostic only;
+     * the synthetic clock advances by the reliable 8-bit sequence counter. */
+    raw[1] = 0x44;
+    raw[2] = 0x01; raw[3] = 0x00; raw[4] = 0x00; raw[5] = 0x00;
+    raw[45] = lume3dof_hid_checksum8(raw, LUME3DOF_HID_AGM_UNCAL_PACKET - 1);
+    if (!lume3dof_hid_decode_agm_uncal(&dec, raw, LUME3DOF_HID_AGM_UNCAL_PACKET, 1006000000ull, &hs)) {
+        return 0;
+    }
+    if (hs.raw_timestamp != 1u || hs.sample.time_ns != 6000000ull) return 0;
     raw[45] ^= 1; /* Corrupt raw-report checksum. */
     if (lume3dof_hid_decode_agm_uncal(&dec, raw, LUME3DOF_HID_AGM_UNCAL_PACKET, 2000000000ull, &hs)) {
         return 0;

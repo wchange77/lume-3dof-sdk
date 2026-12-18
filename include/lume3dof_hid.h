@@ -140,10 +140,15 @@ LUME3DOF_API int lume3dof_hid_decode(
     uint64_t recv_ns,
     lume3dof_hid_sample *out);
 /* Decodes one 46-byte uncalibrated AGM input report (Report ID 0x07):
- * byte 1 = 8-bit sequence counter, bytes 2..5 = LE hardware timestamp (ticks),
- * bytes 9..44 = accel(g), gyro(deg/s), mag(uT) as nine LE float32 values,
- * byte 45 = 8-bit sum checksum. Feed these raw values to lume3dof_update so
- * lume3dof learns bias itself. Use a fresh decoder after switching report types. */
+ * byte 1 = reliable 8-bit sequence counter; bytes 2..5 are a vendor timing
+ * field with jitter/backsteps and are reported only as diagnostics; bytes 9..44
+ * = accel(g), gyro(deg/s), mag(uT) as nine LE float32 values; byte 45 = 8-bit
+ * sum checksum. Sample time is synthesized from the sequence counter and the
+ * monotonic host receive time recv_ns (smoothed over a 1 s window), so periodic
+ * jitter in bytes 2..5 cannot create false gaps. Feed the result to
+ * lume3dof_update so lume3dof learns bias itself. Use a fresh decoder after
+ * switching report types; this path shares fields with, and must not be mixed
+ * into, a Report-2 decoder. */
 LUME3DOF_API int lume3dof_hid_decode_agm_uncal(
     lume3dof_hid_decoder *dec,
     const uint8_t *packet,
@@ -151,6 +156,8 @@ LUME3DOF_API int lume3dof_hid_decode_agm_uncal(
     uint64_t recv_ns,
     lume3dof_hid_sample *out);
 LUME3DOF_API double lume3dof_hid_tick_rate_hz(const lume3dof_hid_decoder *dec);
+/* Current nominal sample rate estimate; valid for both Report 2 and Report 7. */
+LUME3DOF_API double lume3dof_hid_sample_rate_hz(const lume3dof_hid_decoder *dec);
 
 /* Monotonic timestamp arbiter between an external USB HID IMU and an internal fallback IMU.
  * Preserves queued burst lag (>= 1 ms) so burst drains do not collapse sample dt. */

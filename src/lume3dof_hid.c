@@ -238,6 +238,11 @@ double lume3dof_hid_tick_rate_hz(const lume3dof_hid_decoder *dec) {
     return 1e9 / dec->ns_per_tick;
 }
 
+double lume3dof_hid_sample_rate_hz(const lume3dof_hid_decoder *dec) {
+    if (!dec || dec->nominal_sample_ns <= 0.0) return 0.0;
+    return 1e9 / dec->nominal_sample_ns;
+}
+
 static int check_checksum(lume3dof_hid_decoder *dec, const uint8_t *pkt, size_t len) {
     if (dec->checksum_policy == LUME3DOF_CSUM_DISABLED) return 1;
     const uint8_t expected = pkt[len - 1];
@@ -532,6 +537,105 @@ int lume3dof_hid_decode(
     return 1;
 }
 
+/* Report-7 timing must not trust bytes 2..5 directly: on a 60 s capture that
+ * field showed ~26% non-nominal deltas and occasional backward steps, while
+ * byte 1 incremented exactly once per delivered frame. Advance a synthetic
+ * monotonic clock by sequence delta * calibrated period, using the monotonic
+ * host receive clock only for slow rate calibration and pause detection. */
+static int uncal_push_elapsed(lume3dof_hid_decoder *dec, double step_ns) {
+    if (!isfinite(step_ns) || step_ns <= 0.0) return 0;
+    const double total = step_ns + dec->accumulated_frac_ns;
+    const double rounded = floor(total + 0.5);
+    const uint64_t whole = (rounded < 1.0) ? 1ull : (uint64_t)rounded;
+    double frac = total - (double)whole;
+    if (frac < -1.0) frac = -1.0;
+    if (frac > 1.0) frac = 1.0;
+    dec->accumulated_frac_ns = frac;
+    if (dec->accumulated_ns > k_max_accum_ns - whole) {
+        dec->accumulated_ns = 0ull;
+        dec->accumulated_frac_ns = 0.0;
+        return 0;
+    }
+    dec->accumulated_ns += whole;
+    return 1;
+}
+
+static void uncal_calibrate_host_period(
+    lume3dof_hid_decoder *dec, uint32_t samples, uint64_t recv_ns) {
+    if (recv_ns == 0 || dec->cal_prev_recv_ns == 0 ||
+        recv_ns < dec->cal_prev_recv_ns ||
+        recv_ns - dec->cal_prev_recv_ns > k_clock_cal_max_jitter_ns) {
+        dec->cal_start_recv_ns = recv_ns;
+        dec->cal_prev_recv_ns = recv_ns;
+        dec->cal_packets = 0;
+        return;
+    }
+    dec->cal_prev_recv_ns = recv_ns;
+    dec->cal_packets += samples;
+    const uint64_t elapsed = recv_ns - dec->cal_start_recv_ns;
+    if (elapsed < k_clock_cal_window_ns || dec->cal_packets < k_clock_cal_min_packets) return;
+    const double measured = (double)elapsed / (double)dec->cal_packets;
+    if (isfinite(measured) && measured >= 200000.0 && measured <= 50000000.0) {
+        if (!dec->clock_calibrated) {
+            dec->nominal_sample_ns = measured;
+            dec->clock_calibrated = 1;
+        } else {
+            const double rel_diff = fabs(measured - dec->nominal_sample_ns) / dec->nominal_sample_ns;
+            if (rel_diff <= k_clock_cal_max_rel_step) {
+                dec->nominal_sample_ns =
+                    dec->nominal_sample_ns * (1.0 - k_clock_cal_ema_alpha) +
+                    measured * k_clock_cal_ema_alpha;
+            }
+        }
+    }
+    dec->cal_start_recv_ns = recv_ns;
+    dec->cal_packets = 0;
+}
+
+static int advance_uncal_timestamp(
+    lume3dof_hid_decoder *dec, uint8_t raw_counter, uint64_t recv_ns, uint64_t *out_ns) {
+    if (!dec->has_prev_ts) {
+        dec->has_prev_ts = 1;
+        dec->prev_counter = raw_counter;
+        dec->accumulated_ns = 0ull;
+        dec->accumulated_frac_ns = 0.0;
+        dec->nominal_sample_ns = k_default_nominal_sample_ns;
+        dec->clock_calibrated = 0;
+        dec->cal_start_recv_ns = recv_ns;
+        dec->cal_prev_recv_ns = recv_ns;
+        dec->cal_packets = 0;
+        *out_ns = 0ull;
+        return 1;
+    }
+    const uint8_t delta = (uint8_t)(raw_counter - (uint8_t)dec->prev_counter);
+    uint64_t recv_delta = 0ull;
+    if (recv_ns != 0 && dec->cal_prev_recv_ns != 0 && recv_ns > dec->cal_prev_recv_ns) {
+        recv_delta = recv_ns - dec->cal_prev_recv_ns;
+    }
+    const double nominal = dec->nominal_sample_ns > 0.0
+        ? dec->nominal_sample_ns : k_default_nominal_sample_ns;
+    const double sequence_elapsed = (double)delta * nominal;
+    const int host_paused = recv_delta > 100000000ull &&
+        (delta == 0 || (double)recv_delta > sequence_elapsed * 2.0 + 50000000.0);
+    if (host_paused) {
+        /* Sensor/USB stopped producing; keep the real wall gap so lume3dof sets
+         * LUME3DOF_GAP instead of integrating across the pause as if continuous. */
+        dec->prev_counter = raw_counter;
+        dec->cal_start_recv_ns = recv_ns;
+        dec->cal_prev_recv_ns = recv_ns;
+        dec->cal_packets = 0;
+        if (!uncal_push_elapsed(dec, (double)recv_delta)) return 0;
+        *out_ns = dec->accumulated_ns;
+        return 1;
+    }
+    if (delta == 0) return 0; /* duplicate frame */
+    dec->prev_counter = raw_counter;
+    if (!uncal_push_elapsed(dec, sequence_elapsed)) return 0;
+    uncal_calibrate_host_period(dec, delta, recv_ns);
+    *out_ns = dec->accumulated_ns;
+    return 1;
+}
+
 int lume3dof_hid_decode_agm_uncal(
     lume3dof_hid_decoder *dec,
     const uint8_t *packet,
@@ -567,7 +671,7 @@ int lume3dof_hid_decode_agm_uncal(
     const uint16_t raw_counter = packet[1];
     const uint32_t raw_ts = read_u32(packet + 2, 1);
     uint64_t sample_ns = 0;
-    if (!advance_timestamp(dec, raw_ts, raw_counter, recv_ns, &sample_ns)) return 0;
+    if (!advance_uncal_timestamp(dec, (uint8_t)raw_counter, recv_ns, &sample_ns)) return 0;
     s.time_ns = sample_ns;
     *out = (lume3dof_hid_sample){
         .sample = s,

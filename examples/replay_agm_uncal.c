@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 static int hex_nibble(char c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -27,6 +28,13 @@ static int parse_hex(const char *hex, unsigned char *out, size_t bytes) {
         out[i] = (unsigned char)((hi << 4) | lo);
     }
     return 1;
+}
+
+static double yaw_deg(const double q[4]) {
+    const double w = q[0], x = q[1], y = q[2], z = q[3];
+    const double forward_x = 1.0 - 2.0 * (y * y + z * z);
+    const double forward_y = 2.0 * (x * y + w * z);
+    return atan2(forward_y, forward_x) * 57.29577951308232;
 }
 
 int main(int argc, char **argv) {
@@ -51,6 +59,8 @@ int main(int argc, char **argv) {
     unsigned long long recv_ns = 0;
     char hex[256];
     int lines = 0, decoded = 0, accepted = 0;
+    int have_lock_yaw = 0;
+    double lock_yaw = 0.0, final_yaw_offset = 0.0, max_yaw_offset = 0.0;
 
     while (fscanf(fp, "%llu %255s", &recv_ns, hex) == 2) {
         unsigned char frame[LUME3DOF_HID_AGM_UNCAL_PACKET];
@@ -63,7 +73,22 @@ int main(int argc, char **argv) {
         ++decoded;
         /* recv_ns may jitter with host scheduling; the decoded sample.time_ns uses
          * the device hardware timestamp calibrated by the HID decoder. */
-        if (lume3dof_update(filter, &sample.sample, &pose) == LUME3DOF_OK) ++accepted;
+        if (lume3dof_update(filter, &sample.sample, &pose) == LUME3DOF_OK) {
+            ++accepted;
+            if ((pose.flags & (LUME3DOF_VALID | LUME3DOF_BIAS)) ==
+                (LUME3DOF_VALID | LUME3DOF_BIAS)) {
+                const double yaw = yaw_deg(pose.wxyz);
+                if (!have_lock_yaw) {
+                    have_lock_yaw = 1;
+                    lock_yaw = yaw;
+                }
+                double offset = yaw - lock_yaw;
+                if (offset > 180.0) offset -= 360.0;
+                if (offset < -180.0) offset += 360.0;
+                final_yaw_offset = offset;
+                if (fabs(offset) > max_yaw_offset) max_yaw_offset = fabs(offset);
+            }
+        }
     }
     fclose(fp);
 
@@ -73,7 +98,9 @@ int main(int argc, char **argv) {
     printf("frames=%d decoded=%d accepted=%d flags=0x%x bias_ready=%d\n",
            lines, decoded, accepted, pose.flags, have_bias);
     printf("bias_deg_s=%.4f %.4f %.4f\n", bias[0] * deg, bias[1] * deg, bias[2] * deg);
-    printf("hw_tick_rate_hz=%.2f\n", lume3dof_hid_tick_rate_hz(&decoder));
+    printf("sample_rate_hz=%.2f\n", lume3dof_hid_sample_rate_hz(&decoder));
+    printf("after_lock_yaw_final_deg=%.5f max_abs_deg=%.5f\n",
+           final_yaw_offset, max_yaw_offset);
     lume3dof_destroy(filter);
     return (decoded == lines && accepted == lines && have_bias) ? 0 : 1;
 }

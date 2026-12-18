@@ -8,9 +8,13 @@
 
 - **已实现并实测**：通过隐藏但原厂自带的 HID 命令切到 `HID:AGM UnCal`，眼镜输出
   **Report ID 7（46 字节，约 500 Hz）**，内容是未校准的加速度、陀螺仪、磁力计。
-- **已实现并实测**：原始 Report 7 经本仓库 C 解码器送进 `lume3dof_update`，2501/2501 帧
-  被接受，`lume3dof` 进入 `VALID | GRAVITY | BIAS | REST`，学到的陀螺零偏约
-  `[-1.322, -0.415, -0.807] °/s`，与固件自己报告的零偏估计一致。
+- **已实现并实测**：原始 Report 7 经本仓库 C 解码器送进 `lume3dof_update`。5 秒抓包
+  2501/2501 帧被接受；**60 秒抓包 30000/30000 帧被接受**，`flags=0x17`（无 `GAP`），
+  锁偏后偏航最大偏差约 **0.025°**。5 秒样本学到的零偏约 `[-1.322, -0.415, -0.807] °/s`，
+  与固件报告值一致；更长的 60 秒样本学到 `[-1.429, -0.320, -0.802] °/s`（温漂/时段差异）。
+- **长跑发现并修正**：Report 7 字节 2..5 的厂商标称计时字段在 60 秒抓包中有约 26% 非标称
+  步进并偶尔回退。解码器不再直接拿它积分，改用每帧可靠 +1 的 8 位序号和单调主机接收时钟
+  合成平滑时间戳；详见第 3、4 节。
 - **已取得**：512 KiB STM32 内部 Flash 镜像（两次只读上传哈希一致），用于静态分析；
   本仓库不分发原厂二进制，复现者按下面步骤从自己的设备读取。
 - **尚未完成**：没有生成可刷写的、内含 `lume3dof` 的替换固件，也没有对整片 Flash
@@ -110,14 +114,14 @@ sudo python3 firmware/aoc_aca5251_hid.py decode /tmp/raw7.log
 
 ## 3. Report 7：未校准的九轴原始数据
 
-`SET_REPORT_DATA_TYPE(0x14)` 后，接口 2 改发 Report ID 7，46 字节，实测 5 秒 2501 帧
-（约 500 Hz）：
+`SET_REPORT_DATA_TYPE(0x14)` 后，接口 2 改发 Report ID 7，46 字节，实测 5 秒 2501 帧、
+60 秒 30000 帧（约 500 Hz）：
 
 | 偏移 | 类型 | 含义 |
 |---|---|---|
 | 0 | u8 | Report ID `0x07` |
 | 1 | u8 | 固件序号计数（每帧 +1，8 位回绕） |
-| 2..5 | u32 LE | 固件硬件时间戳（约 1 MHz，每 2 ms 增约 1974 tick） |
+| 2..5 | u32 LE | 固件计时诊断字段（有抖动/回退；**不要直接当单调时间戳积分**，SDK 忽略它） |
 | 6..7 | u16 LE | 头部辅助字段（本次未用于算法） |
 | 8 | u8 | 头部辅助字节（本次未用于算法） |
 | 9..20 | 3 × f32 LE | **原始加速度，g** |
@@ -160,26 +164,38 @@ if (lume3dof_hid_decode_agm_uncal(&dec, packet, 46, recv_ns, &hs)) {
 
 - `lume3dof_hid_build_set_report_type(seq, type, out)` 可切任意类型；
   `lume3dof_hid_build_enable_agm()` 仍发送原厂校准类型 `0x01`。
-- `lume3dof_hid_decode_agm_uncal()` 校验 Report 7 字节和，用字节 1 的序号和字节 2..5
-  的硬件时间戳复用 SDK 的时钟标定/单调时间戳仲裁。`lume3dof_hid_tick_rate_hz()` 在
-  实测 5 秒样本上收敛到约 `1000351 Hz`，每帧输出单调纳秒时间。
+- `lume3dof_hid_decode_agm_uncal()` 校验 Report 7 字节和。60 秒实测显示字节 2..5 的厂商
+  计时字段有约 26% 非标称步进且偶尔回退，直接积分会误判成 4 ms 帧或负间隔并触发
+  `LUME3DOF_GAP`。解码器把该字段仅存入 `raw_timestamp` 作诊断，时间改用字节 1 的可靠
+  8 位帧序号推进合成单调时钟；单调主机接收时间 `recv_ns` 只用于 1 秒窗口的慢速采样周期
+  标定与真正停流的检测。`lume3dof_hid_sample_rate_hz()` 可读当前估计（长跑约 500.04 Hz）。
 - 退出或崩溃恢复时调用 `SET_REPORT_DATA_TYPE(0x01)`，或复位眼镜回到默认校准输出。
 
 本仓库自带真实 5 秒原始抓包 [agm-uncal-report7-5s.log](evidence/agm-uncal-report7-5s.log)
-（2501 帧）和对照的校准 Report 2 抓包
+（2501 帧）、60 秒原始抓包 [agm-uncal-report7-60s.log](evidence/agm-uncal-report7-60s.log)
+（30000 帧）和对照的校准 Report 2 抓包
 [agm-calibrated-report2-5s.log](evidence/agm-calibrated-report2-5s.log)。回放验证：
 
 ```sh
 cmake -S . -B build && cmake --build build --parallel
 ./build/lume3dof_replay_agm_uncal firmware/evidence/agm-uncal-report7-5s.log
+./build/lume3dof_replay_agm_uncal firmware/evidence/agm-uncal-report7-60s.log
 ```
 
 实测输出：
 
 ```text
+5 秒抓包：
 frames=2501 decoded=2501 accepted=2501 flags=0x17 bias_ready=1
-bias_deg_s=-1.3219 -0.4149 -0.8068
-hw_tick_rate_hz=1000351.43
+bias_deg_s=-1.3224 -0.4151 -0.8066
+sample_rate_hz=500.04
+after_lock_yaw_final_deg=0.01659 max_abs_deg=0.01676
+
+60 秒抓包（静置，锁偏后约 58.5 秒观测）：
+frames=30000 decoded=30000 accepted=30000 flags=0x17 bias_ready=1
+bias_deg_s=-1.4288 -0.3202 -0.8017
+sample_rate_hz=500.04
+after_lock_yaw_final_deg=-0.01925 max_abs_deg=0.02471
 ```
 
 `flags=0x17` = `VALID | GRAVITY | BIAS | REST`。也就是说，不刷固件、只切到原厂已有原始
@@ -196,9 +212,9 @@ Report 7，LUME 算法就能在真实原始数据上建立自己的零偏估计�
 | 目标文件 | `.text` | `.data` | `.bss` |
 |---|---:|---:|---:|
 | `lume3dof.c` 核心 | **7,792 B** | 0 | 0 |
-| `lume3dof_hid.c`（含原始 Report 7 支持） | 5,690 B | 0 | 0 |
+| `lume3dof_hid.c`（含原始 Report 7 与抗抖动时间支持） | 6,566 B | 0 | 0 |
 | `lume3dof_wear.c` | 3,154 B | 0 | 0 |
-| 合计（未链接） | **16,636 B** | 0 | 0 |
+| 合计（未链接） | **17,512 B** | 0 | 0 |
 
   512 KiB Flash 在容量上足够；但这些只是目标文件，未算链接进来的 libm/libgcc 辅助函数。
 - 核心目前依赖 `malloc/free`（`lume3dof_create/destroy`）、`memset`、double 软浮点
@@ -253,15 +269,18 @@ Report 7，LUME 算法就能在真实原始数据上建立自己的零偏估计�
 - **利用静止停顿**：`lume3dof` 只在低通角速度变化 ≤0.05°/s、重力模长合格时学零偏；
   佩戴时轻微头部晃动不应被当成静止。首次学习约 1.5 s，若已有错误 bias 则需 30 s
   真静止才替换；这是设计行为。
-- **时间戳**：用单调主机时钟或 SDK 解码出的硬件时间戳，不要用墙上时钟；切换报告类型
-  或拔插后重新 `lume3dof_hid_decoder_init()`，并调用 `lume3dof_restart()` 保留已学
-  bias、重置姿态。
+- **时间戳**：Report 7 用 SDK 解码器合成的单调时间（序号 × 慢速标定周期）；不要直接把
+  字节 2..5 当硬件时间戳，也不要用墙上时钟。传给解码器的 `recv_ns` 应来自单调时钟；
+  切换报告类型或拔插后重新 `lume3dof_hid_decoder_init()`，并调用
+  `lume3dof_restart()` 保留已学 bias、重置姿态。
 - **控制通道**：每次命令换新 SEQ 并校验 8 位和；`hidraw` 一次 read 可能合并多个输入
   报告，按 Report ID 定长拆帧。批量测试时避开 `0x10..0x12` 复合输出模式。
 
 ## 7. 证据文件
 
 - `evidence/agm-uncal-report7-5s.log`：2501 帧真实原始 Report 7（5 秒静置）。
+- `evidence/agm-uncal-report7-60s.log`：30000 帧真实原始 Report 7（60 秒静置，
+  用于长跑时序与锁偏后偏航稳定性回归）。
 - `evidence/agm-calibrated-report2-5s.log`：2499 帧同一副眼镜校准 Report 2 对照。
 - `evidence/hid_report_descriptors.txt`：两个 HID 报告描述符原始十六进制。
 - `aoc_aca5251_hid.py`：运行时命令/原始采集/解码参考实现。
