@@ -19,9 +19,10 @@
 ## ACA5251 原始陀螺输出与固件资料
 
 针对 AOC ACA5251（USB `0483:5743`，固件 `1.05.801`）的实测见
-[firmware/README.md](firmware/README.md)：物理按键可进入 STM32 ROM DFU 只读提取
-512 KiB Flash；原厂固件自带隐藏 HID 命令 `SET_REPORT_DATA_TYPE`，设为 `0x14`
-（`HID:AGM UnCal`）后输出未扣零偏的 **Report 7（46 字节，约 500 Hz）**。
+[firmware/README.md](firmware/README.md)：断开眼镜，同时按住**音量 + 和音量 −**再插入
+USB，可进入 STM32 ROM DFU（`0483:df11`）只读提取 512 KiB Flash；原厂固件自带隐藏 HID
+命令 `SET_REPORT_DATA_TYPE`，设为 `0x14`（`HID:AGM UnCal`）后输出未扣零偏的
+**Report 7（46 字节，约 500 Hz）**。
 
 本库新增 `lume3dof_hid_build_enable_uncal()`、`lume3dof_hid_is_enable_uncal_ack()` 和
 `lume3dof_hid_decode_agm_uncal()`。用真实 5 秒原始抓包回放（`lume3dof_replay_agm_uncal`），
@@ -31,6 +32,32 @@ bias 读数一致。这样主机侧就能让 LUME 自己估计零偏，不再在
 `lume3dof` 核心已用 ARM GCC 交叉编译到 Cortex-M4F（`-Os` 目标文件约 7.8 KiB，全库三层
 约 16.2 KiB），但完整可刷固件尚需厂商源码/链接脚本与片上移植；SDK 本身不是可直接烧写的
 镜像。可行性、限制与移植清单见 [firmware/README.md](firmware/README.md)。
+
+### 用 LUME 长期稳住 3DoF 的推荐配置
+
+漂移治理优先用**主机侧原始 Report 7 + `lume3dof` 自己学零偏**，不改 Flash：
+
+1. 打开眼镜后发送 `SET_REPORT_DATA_TYPE(0x14)` 并核对 ACK；重新 `lume3dof_hid_decoder_init`，
+   只把 `lume3dof_hid_decode_agm_uncal()` 输出的样本送进 `lume3dof_update()`。
+2. 上电后先让眼镜静止约 1.5 s，等待 `LUME3DOF_BIAS | LUME3DOF_REST`；之后再做转头操作。
+   零偏只在真正静止时学习，平时头部慢晃不会被当成零偏。
+3. 摘戴或 USB 短暂中断用 `lume3dof_restart()` 保留已学零偏、重置姿态；恢复数据后调用
+   `lume3dof_recenter_full()` 把当前朝向设为正前方。眼镜断电重启或更换设备则用
+   `lume3dof_reset()` 重新学习。
+4. 主机需要监视流格式：眼镜复位后可能回到原厂校准的 Report 2。发现 Report 2/3 或静默时
+   重新发送 `0x14`、重新初始化解码器；若只是 USB 短断且仍收到 Report 7，用 `restart`。
+   不要在同一 `lume3dof` 实例里混喂原始和已校准 gyro。
+5. 每帧检查返回值与 flags：超过 100 ms 的输入断档会置 `LUME3DOF_GAP` 并停止盲目积分；
+   恢复后按上述流程回正。视线长时间偏离可结合 `lume3dof_wear` 的空视回正或保留用户手动
+   回正键（`lume3dof_recenter_full`）。
+6. 静止至少 30 s 后仍没有 `LUME3DOF_BIAS`，先检查原始加速度模长、时间戳单调性和 HID
+   校验，不要直接放宽容差硬吃标定错误。
+
+**物理边界**：六轴 IMU 没有绝对航向基准，长时间持续转动时零偏与真实转动在数学上不可完全
+区分，因此“永远零漂、无需任何外部参考”不是六轴算法能保证的承诺。这里能做到的是：原始数据
+不被固件二次扣偏、静止零偏被正确学习并保留、断流不盲积分、摘戴/复位后可恢复；若要长期绝对
+航向，需要磁力计/视觉/外部参考或定期手动回正。`lume3dof` 的静止训练、30 s 错偏纠正、
+`restart`、摘戴检测和 `recenter_full` 就是为长期佩戴准备的保护措施。
 
 ## 坐标系与接口
 
