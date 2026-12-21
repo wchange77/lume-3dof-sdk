@@ -39,7 +39,7 @@ if echo "$FILES" | xargs grep -En '[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.edu\.cn|gm
   FAIL=1
 fi
 
-if echo "$FILES" | xargs grep -En '-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----' 2>/dev/null; then
+if echo "$FILES" | xargs grep -En -- '-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----' 2>/dev/null; then
   echo "FAIL: private key block"
   FAIL=1
 fi

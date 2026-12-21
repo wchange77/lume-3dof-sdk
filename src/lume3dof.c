@@ -19,7 +19,7 @@ struct lume3dof {
     uint64_t time;
     double rest_seconds, still_seconds;
     uint32_t flags;
-    int started, accel_ready, gyro_ready;
+    int started, accel_ready, gyro_ready, learning_suspended;
 };
 
 static vec add(vec a, vec b) { return (vec){a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -71,9 +71,9 @@ static quat raw_orientation(const lume3dof *f) {
     return unit(mul(f->tilt_q, f->gyro_q));
 }
 static int set_origin(lume3dof *f) {
-    const vec forward = rotate(mul(raw_orientation(f), f->mount), (vec){1, 0, 0});
+    const vec forward = rotate(mul(raw_orientation(f), f->mount), (vec){0, 1, 0});
     if (forward.x * forward.x + forward.y * forward.y < 1e-8) return LUME3DOF_NOT_READY;
-    const double half = -0.5 * atan2(forward.y, forward.x);
+    const double half = -0.5 * atan2(-forward.x, forward.y);
     f->origin = (quat){cos(half), 0, 0, sin(half)};
     return LUME3DOF_OK;
 }
@@ -101,11 +101,25 @@ void lume3dof_reset(lume3dof *f) {
 
 void lume3dof_restart(lume3dof *f) {
     if (!f) return;
+    const int suspended = f->learning_suspended;
     const vec bias = f->bias;
     const uint32_t known = f->flags & LUME3DOF_BIAS;
     lume3dof_reset(f);
     f->bias = bias;
     f->flags = known;
+    f->learning_suspended = suspended;
+}
+
+void lume3dof_set_learning(lume3dof *f, int enabled) {
+    if (!f || f->learning_suspended == !enabled) return;
+    f->learning_suspended = !enabled;
+    f->still_seconds = f->rest_seconds = 0.;
+    f->gyro_ready = 0;
+    f->flags &= ~LUME3DOF_REST;
+}
+
+void lume3dof_set_bias_learning(lume3dof *f, int enabled) {
+    lume3dof_set_learning(f, enabled);
 }
 
 int lume3dof_read(const lume3dof *f, lume3dof_pose *out) {
@@ -138,6 +152,25 @@ int lume3dof_bias(const lume3dof *f, double out_rad_s[3]) {
     out_rad_s[0] = f->bias.x;
     out_rad_s[1] = f->bias.y;
     out_rad_s[2] = f->bias.z;
+    return LUME3DOF_OK;
+}
+
+int lume3dof_set_bias(lume3dof *f, const double rad_s[3], int lock_it) {
+    if (!f || !rad_s) return LUME3DOF_BAD_INPUT;
+    const double max_bias = k_bias_max_deg_s * k_rad;
+    for (int i = 0; i < 3; i++)
+        if (!isfinite(rad_s[i]) || fabs(rad_s[i]) > max_bias) return LUME3DOF_BAD_INPUT;
+    f->rest_seconds = f->still_seconds = 0.;
+    f->flags &= ~LUME3DOF_REST;
+    f->gyro_ready = 0;
+    f->bias = (vec){rad_s[0], rad_s[1], rad_s[2]};
+    if (lock_it) f->flags |= LUME3DOF_BIAS; else f->flags &= ~LUME3DOF_BIAS;
+    return LUME3DOF_OK;
+}
+
+int lume3dof_current_bias(const lume3dof *f, double out_rad_s[3]) {
+    if (!f || !out_rad_s) return LUME3DOF_BAD_INPUT;
+    out_rad_s[0] = f->bias.x; out_rad_s[1] = f->bias.y; out_rad_s[2] = f->bias.z;
     return LUME3DOF_OK;
 }
 
@@ -198,7 +231,7 @@ static void update_gravity(lume3dof *f, vec accel, double magnitude, double dt) 
     f->flags |= LUME3DOF_GRAVITY;
 }
 
-/* Bias is learned only while the sensor itself holds truly still: its low-passed rate stays
+/* This heuristic assumes a stationary sensor. During constant yaw it is ambiguous: its low-passed rate stays
  * within 0.05 deg/s of where the still stretch began (a head that merely looks still wanders
  * slowly, whereas a resting device does not), and the estimate is the mean over that stretch.
  * Factory MEMS offsets up to 3.0 deg/s remain accepted; a held estimate is refined while it
@@ -211,6 +244,8 @@ static void update_bias(lume3dof *f, vec gyro, vec accel, double magnitude, doub
     } else {
         f->gyro_lp = add(f->gyro_lp, scale(sub(gyro, f->gyro_lp), -expm1(-dt / 0.18)));
     }
+    /* Gravity rejection also uses the low-pass rate when learning is off. */
+    if (f->learning_suspended) return;
     const vec variation = sub(gyro, f->gyro_lp);
     const double var_sq = dot(variation, variation);
     const double max_bias_rad = k_bias_max_deg_s * k_rad;
@@ -260,11 +295,12 @@ int lume3dof_update(lume3dof *f, const lume3dof_sample *sample, lume3dof_pose *o
     const vec accel = {sample->accel[0], sample->accel[1], sample->accel[2]};
     if (!bounded(gyro, 100.0) || !bounded(accel, 500.0)) return LUME3DOF_BAD_INPUT;
     if (f->started && sample->time_ns <= f->time) return LUME3DOF_BAD_TIME;
-    const double dt = f->started ? (double)(sample->time_ns - f->time) * 1e-9 : 0.0;
+    const uint64_t elapsed = f->started ? sample->time_ns - f->time : 0;
+    const double dt = (double)elapsed * 1e-9;
     f->time = sample->time_ns;
     f->started = 1;
     f->flags &= ~(LUME3DOF_GRAVITY | LUME3DOF_REST);
-    if (dt > 0.100000001) {
+    if (elapsed > LUME3DOF_MAX_INTERVAL_NS) {
         f->rest_seconds = f->still_seconds = 0.0;
         f->accel_ready = f->gyro_ready = 0;
         f->flags |= LUME3DOF_GAP;

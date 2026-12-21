@@ -22,6 +22,10 @@ extern "C" {
 
 typedef struct lume3dof lume3dof;
 
+/* Strictly greater than this interval is a discontinuity. */
+#define LUME3DOF_MAX_INTERVAL_NS UINT64_C(50000000)
+#define LUME3DOF_VERSION "0.4.0"
+
 enum {
     LUME3DOF_OK = 0,
     LUME3DOF_BAD_INPUT = -1,
@@ -56,6 +60,14 @@ LUME3DOF_API void lume3dof_reset(lume3dof *state);
 /* Like lume3dof_reset, but retains a previously learned gyroscope zero-bias estimate
  * (for unplug/replug or taking glasses off and putting them back on). */
 LUME3DOF_API void lume3dof_restart(lume3dof *state);
+/* Life cycle: reset returns to the default (automatic estimation on);
+ * restart preserves both the current bias and the learning gate.
+ * Stationarity cannot be inferred from six axes under steady yaw.
+ * Host gate. Disable outside an explicitly confirmed stationary interval.
+ * The stored bias remains in use. Changing the gate discards pending samples. */
+LUME3DOF_API void lume3dof_set_learning(lume3dof *state, int enabled);
+/* Compatibility spelling used by existing Apple hosts. */
+LUME3DOF_API void lume3dof_set_bias_learning(lume3dof *state, int enabled);
 LUME3DOF_API int lume3dof_update(lume3dof *state, const lume3dof_sample *sample, lume3dof_pose *out);
 LUME3DOF_API int lume3dof_read(const lume3dof *state, lume3dof_pose *out);
 
@@ -70,6 +82,15 @@ LUME3DOF_API int lume3dof_recenter_full(lume3dof *state);
 /* Copies the current 3-axis gyroscope zero-bias estimate (rad/s).
  * Returns LUME3DOF_NOT_READY before LUME3DOF_BIAS is established. */
 LUME3DOF_API int lume3dof_bias(const lume3dof *state, double out_rad_s[3]);
+
+/* Host extension (ABI unchanged): seed a stored/firmware estimate before
+ * the first true-rest window. lock_it=0 keeps it provisional so the first
+ * validated rest window can replace it; lock_it=1 marks it learned. Disable learning to keep it fixed. */
+LUME3DOF_API int lume3dof_set_bias(lume3dof *state, const double rad_s[3], int lock_it);
+
+/* Host extension: read the bias currently used for integration, even
+ * while it is still only a provisional seed (flags has no BIAS yet). */
+LUME3DOF_API int lume3dof_current_bias(const lume3dof *state, double out_rad_s[3]);
 
 /* Proper SO(3) conversion (-90 deg around +X, det = +1) between:
  *   ENU (+X right, +Y forward, +Z up) and

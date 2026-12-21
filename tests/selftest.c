@@ -328,6 +328,11 @@ static int hid_descriptors_and_codec(lume3dof *f, double *metric) {
     if (!lume3dof_hid_match_interfaces(ifaces, 3, &b) ||
         b.imu_interface_index != 2 || b.cmd_interface_index != 1) return 0;
 
+    lume3dof_hid_interface ambiguous[] = {ifaces[1], ifaces[2], ifaces[2]};
+    ambiguous[2].index = 3;
+    ambiguous[2].interface_number = 4;
+    if (lume3dof_hid_match_interfaces(ambiguous, 3, &b)) return 0;
+
     /* Same bInterfaceNumber alternate settings must be rejected. */
     const lume3dof_hid_interface same_id[] = {
         {0, 2, LUME3DOF_USB_CLASS_HID, 0, 0, imu_eps, 2},
@@ -339,18 +344,23 @@ static int hid_descriptors_and_codec(lume3dof *f, double *metric) {
     lume3dof_hid_build_enable_agm(1, cmd);
     if (cmd[0] != 0x05 || cmd[1] != 0xAA || cmd[4] != 0x17 || cmd[6] != 0x01 || cmd[23] != 0xCA) return 0;
     uint8_t ack[24] = {0};
-    ack[0] = 0x05; ack[6] = 0x01;
+    memcpy(ack, cmd, sizeof(ack));
+    ack[3] = 3;
+    ack[23] = lume3dof_hid_checksum8(ack, 23);
+    if (!lume3dof_hid_matches_report_type_ack(ack, 24, 1, 1) ||
+        lume3dof_hid_matches_report_type_ack(ack, 24, 1, 2) ||
+        lume3dof_hid_is_enable_agm_ack(ack, 7)) return 0;
     if (!lume3dof_hid_is_enable_agm_ack(ack, sizeof(ack))) return 0;
     ack[0] = 0x00;
     if (lume3dof_hid_is_enable_agm_ack(ack, sizeof(ack))) return 0;
 
-    /* Noisy big-endian auto-detection + 4-packet checksum latch + corruption rejection. */
+    /* Noisy big-endian auto-detection + mandatory checksum + corruption rejection. */
     lume3dof_hid_decoder dec;
     lume3dof_hid_decoder_init(&dec);
     uint8_t pkt[64];
     lume3dof_hid_sample hs;
     for (uint32_t i = 0; i < 4; ++i) {
-        build_agm(pkt, 0, 0.0f, 0.0f, 1.0000075f, 0.0f, 0.0f, 180.0f, 950.0f, -800.0f, (float)NAN,
+        build_agm(pkt, 0, 0.0f, 0.0f, 1.0000075f, 0.0f, 0.0f, 180.0f, 950.0f, -800.0f, 900.0f,
                   500u + i * 1000u, (uint16_t)i, 0);
         if (!lume3dof_hid_decode(&dec, pkt, 64, 0, &hs)) return 0;
         if (dec.byte_order != LUME3DOF_ENDIAN_BIG) return 0;
@@ -359,16 +369,18 @@ static int hid_descriptors_and_codec(lume3dof *f, double *metric) {
     pkt[29] ^= 0x01u;
     if (lume3dof_hid_decode(&dec, pkt, 64, 0, &hs)) return 0;
 
-    /* Non-checksummed firmware: single coincidental match does not latch; 4 mismatches disable. */
+    /* Bad startup packets never weaken the protocol. */
     lume3dof_hid_decoder_init(&dec);
-    build_agm(pkt, 1, 0, 0, 1.0f, 0, 0, 10.0f, 0, 0, 0, 1000u, 1, 0);
-    if (!lume3dof_hid_decode(&dec, pkt, 64, 0, &hs) || dec.checksum_policy != LUME3DOF_CSUM_PROBING) return 0;
-    for (uint32_t i = 1; i <= 3; ++i) {
-        build_agm(pkt, 1, 0, 0, 1.0f, 0, 0, 10.0f, 0, 0, 0, 1000u + i * 1000u, (uint16_t)(1 + i), 1);
+    for (uint32_t i = 0; i < 12; ++i) {
+        build_agm(pkt, 1, 0, 0, 1, 0, 0, 10, 0, 0, 0, 1000u + i * 1000u, (uint16_t)i, 1);
         if (lume3dof_hid_decode(&dec, pkt, 64, 0, &hs)) return 0;
     }
-    build_agm(pkt, 1, 0, 0, 1.0f, 0, 0, 10.0f, 0, 0, 0, 5000u, 5, 1);
-    if (!lume3dof_hid_decode(&dec, pkt, 64, 0, &hs) || dec.checksum_policy != LUME3DOF_CSUM_DISABLED) return 0;
+    if (dec.has_prev_ts || dec.checksum_policy != LUME3DOF_CSUM_ENFORCED ||
+        dec.checksum_mismatches != 12) return 0;
+    build_agm(pkt, 1, 0, 0, 1, 0, 0, 10, 0, 0, NAN, 12000, 13, 0);
+    if (lume3dof_hid_decode(&dec, pkt, 64, 0, &hs)) return 0;
+    build_agm(pkt, 1, 0, 0, 1, 0, 0, 10, 0, 0, 0, 13000, 14, 0);
+    if (!lume3dof_hid_decode(&dec, pkt, 64, 0, &hs) || hs.sample.time_ns != 0) return 0;
     return 1;
 }
 
@@ -402,7 +414,7 @@ static int hid_900khz_clock_and_arbiter(lume3dof *f, double *metric) {
     if (rate_err > 2000.0 || max_step > 3000000ull) return 0;
 
     /* Momentary repeated hardware timestamp bridged via 16-bit sequence counter. */
-    build_agm(pkt, 1, 0, 0, 9.81f, 0, 0, 180.0f, (float)NAN, 2000.0f, -2000.0f,
+    build_agm(pkt, 1, 0, 0, 9.81f, 0, 0, 180.0f, 1200.0f, 2000.0f, -2000.0f,
               1000000u + 5000u * 1800u, 5001u, 0);
     if (!lume3dof_hid_decode(&dec, pkt, 64, base_recv + 5001ull * 2000000ull, &hs) ||
         hs.sample.time_ns == 0) return 0;

@@ -9,7 +9,6 @@ static const double k_pi = 3.14159265358979323846;
 static const double k_rad = 0.017453292519943295;
 static const double k_gravity = 9.80665;
 
-static const double k_max_dt_s = 0.05;
 static const double k_acc_lp_tau_s = 0.05;
 static const double k_rest_gyro_rad_s = 0.8 * 0.017453292519943295;
 static const double k_rest_accel_delta = 0.10;
@@ -127,13 +126,24 @@ void lume3dof_wear_set_empty_yaw_deg(lume3dof_wear *wear, double half_angle_deg)
     wear->cfg.empty_yaw_deg = half_angle_deg;
 }
 
+void lume3dof_wear_set_phase(lume3dof_wear *wear, int phase) {
+    if (!wear || phase < LUME3DOF_WEAR_IDLE || phase > LUME3DOF_WEAR_GRACE) return;
+    wear->phase = (lume3dof_wear_phase)phase;
+}
+
+int lume3dof_wear_get_phase(const lume3dof_wear *wear) {
+    return wear ? (int)wear->phase : LUME3DOF_WEAR_IDLE;
+}
+
 uint32_t lume3dof_wear_update(
     lume3dof_wear *w,
     const lume3dof_sample *sample,
     const double gyro_bias_rad_s[3]) {
     if (!w || !sample) return LUME3DOF_WEAR_EVENT_NONE;
     for (int i = 0; i < 3; ++i) {
-        if (!isfinite(sample->gyro[i]) || !isfinite(sample->accel[i])) {
+        if (!isfinite(sample->gyro[i]) || !isfinite(sample->accel[i]) ||
+            fabs(sample->gyro[i]) > 100. || fabs(sample->accel[i]) > 500. ||
+            (gyro_bias_rad_s && (!isfinite(gyro_bias_rad_s[i]) || fabs(gyro_bias_rad_s[i]) > 100.))) {
             return LUME3DOF_WEAR_EVENT_NONE;
         }
     }
@@ -147,15 +157,18 @@ uint32_t lume3dof_wear_update(
     const double a[3] = {sample->accel[0], sample->accel[1], sample->accel[2]};
 
     double dt = 0.0;
+    if (w->has_sample && sample->time_ns <= w->prev_ts_ns)
+        return LUME3DOF_WEAR_EVENT_NONE;
+    if (w->has_sample && sample->time_ns - w->prev_ts_ns > LUME3DOF_MAX_INTERVAL_NS) {
+        const lume3dof_wear_config cfg = w->cfg;
+        lume3dof_wear_init(w, &cfg);
+    }
     if (!w->has_sample) {
         w->has_sample = 1;
         w->prev_ts_ns = sample->time_ns;
         memcpy(w->acc_lp, a, sizeof(w->acc_lp));
     } else {
-        if (sample->time_ns > w->prev_ts_ns) {
-            dt = (double)(sample->time_ns - w->prev_ts_ns) * 1e-9;
-            if (dt > k_max_dt_s) dt = k_max_dt_s;
-        }
+        dt = (double)(sample->time_ns - w->prev_ts_ns) * 1e-9;
         w->prev_ts_ns = sample->time_ns;
     }
 
