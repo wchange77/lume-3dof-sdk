@@ -65,6 +65,32 @@ LUMI_VIEW_API int lumi_pose_read_v1(const lumi_pose_view *state, size_t size,
 LUMI_VIEW_API int lumi_pose_pan_v1(lumi_pose_pan *state, size_t size, const lumi_pose_frame *frame,
     uint64_t now_ns, double current_px, double travel_px, double px_per_degree);
 
+/* Report 3 display policy with a bounded, session-only check for persistent
+ * low-rate motion after startup or a pan. The v1 ABI remains unchanged.
+ * Leave all state zeroed initially. An identical slow physical rotation in
+ * this ambiguous interval may also be suppressed. Never feed view angles
+ * into sensor fusion, calibration, anchors or a stored per-unit bias. */
+typedef struct {
+    lumi_pose_view view;
+    lumi_pose_frame mark;
+    double span[12], yaw[12], pitch[12], roll[12];
+    double rate, residue, side, elevation, quiet_seconds;
+    unsigned int used, steady, established;
+    int edge;
+    uint64_t edge_ns;
+} lumi_pose_view_v2;
+
+LUMI_VIEW_API size_t lumi_pose_view_size_v2(void);
+/* Optional feedback from the last rendered frame, in pixels before center
+ * assist. Use its input generation and sensor time. Serialize with push.
+ * A genuine inward reversal at a screen edge must remain responsive. */
+LUMI_VIEW_API int lumi_pose_edge_v2(lumi_pose_view_v2 *state, size_t size,
+    uint64_t generation, uint64_t sample_ns, double x, double travel);
+LUMI_VIEW_API int lumi_pose_push_v2(lumi_pose_view_v2 *state, size_t size,
+    const lumi_pose_frame *sample);
+LUMI_VIEW_API int lumi_pose_read_v2(const lumi_pose_view_v2 *state, size_t size,
+    uint64_t now_ns, uint64_t target_ns, lumi_pose_frame *result);
+
 #ifdef __cplusplus
 }
 #endif

@@ -179,3 +179,128 @@ int lumi_pose_pan_v1(lumi_pose_pan *s, size_t n, const lumi_pose_frame *f,
     s->time_ns = now;
     return reset ? 2 : 1;
 }
+
+/* The fused firmware heading can continue at roughly a degree per second
+ * after motion. A per-sample speed threshold loses real slow reversals.
+ * Inspect a short series of time-weighted displacements. Keep the measured
+ * angles unchanged, and suppress only future visual increments. */
+size_t lumi_pose_view_size_v2(void) { return sizeof(lumi_pose_view_v2); }
+
+int lumi_pose_edge_v2(lumi_pose_view_v2 *s, size_t n, uint64_t gen, uint64_t sample,
+                      double x, double travel) {
+    if (!s || n != sizeof(*s)) return -1;
+    if (!sample || sample < s->edge_ns || gen != s->view.input.generation ||
+        sample > s->view.input.time_ns || s->view.input.time_ns - sample > MAX_AGE_NS ||
+        !isfinite(x) || !isfinite(travel) || travel < 0 || travel > 1e8 ||
+        x < 0 || x > travel) return 0;
+    s->edge_ns = sample;
+    s->edge = travel < 2. ? 0 : (x <= .5 ? -1 : (x >= travel-.5 ? 1 : 0));
+    return 1;
+}
+
+static void restart_observation(lumi_pose_view_v2 *s, lumi_pose_frame f) {
+    s->mark = f;
+    s->used = s->steady = s->established = 0;
+    s->residue = s->side = s->elevation = s->rate = s->quiet_seconds = 0.;
+}
+
+static int observe_drift(lumi_pose_view_v2 *s, lumi_pose_frame f) {
+    double t=0, y=0, pitch=0, roll=0;
+    const double dt=(double)(f.time_ns-s->mark.time_ns)*1e-9;
+    const double dy=wrap(f.yaw-s->mark.yaw);
+    const double dp=wrap(f.pitch-s->mark.pitch);
+    const double dr=wrap(f.roll-s->mark.roll);
+    if (dt < .12) return 0;
+    s->mark = f;
+    if (fabs(dy) > 2.6*dt || fabs(dp) > 2.6*dt || fabs(dr) > 2.6*dt) {
+        restart_observation(s, f);
+        return 0;
+    }
+    /* Protect a clean, slow start after a settled reference. A larger
+     * movement above re-arms the check. A new hold or gap resets it too. */
+    if (fabs(dy) < .56*dt && fabs(dp) < .56*dt && fabs(dr) < .56*dt) {
+        s->quiet_seconds += dt;
+        if (s->quiet_seconds >= .60) s->established = 1;
+    } else s->quiet_seconds = 0.;
+    if (s->established) return 0;
+    if (s->used < 12) ++s->used;
+    for (unsigned i = s->used - 1; i > 0; --i) {
+        s->span[i] = s->span[i-1]; s->yaw[i] = s->yaw[i-1];
+        s->pitch[i] = s->pitch[i-1]; s->roll[i] = s->roll[i-1];
+    }
+    s->span[0] = dt; s->yaw[0] = dy; s->pitch[0] = dp; s->roll[0] = dr;
+    for (unsigned i=0; i<s->used; ++i) {
+        t += s->span[i]; y += s->yaw[i];
+        pitch += s->pitch[i]; roll += s->roll[i];
+        /* A short straight segment, or a longer one with wearer wobble. */
+        if (fabs(pitch) > .48 || fabs(roll) > .48) break;
+        if (i != 3 && i != 11) continue;
+        const double slope = y/t;
+        const double tolerance = i == 3 ? .035 : .17;
+        if (fabs(slope) < .59 || fabs(slope) > 1.34) continue;
+        double err=0, largest=0;
+        for (unsigned j=0; j<=i; ++j) {
+            err += s->yaw[j] - slope*s->span[j];
+            largest = fmax(largest, fabs(err));
+        }
+        if (largest <= tolerance) {
+            s->steady = 1;
+            s->rate = slope;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int keep_steady(lumi_pose_view_v2 *s, lumi_pose_frame f, lumi_pose_frame prev) {
+    const double dt = (double)(f.time_ns - prev.time_ns)*1e-9;
+    const double dy = wrap(f.yaw - prev.yaw);
+    const double dp = wrap(f.pitch - prev.pitch);
+    const double dr = wrap(f.roll - prev.roll);
+    const double decay = exp(-dt/.4);
+    s->residue = decay*s->residue + dy - s->rate*dt;
+    s->side = decay*s->side + dr;
+    s->elevation = decay*s->elevation + dp;
+    /* Leave at the current pose. No accumulated displacement is released. */
+    if (fabs(s->residue) > .20 || fabs(s->side) > .35 || fabs(s->elevation) > .35 ||
+        fabs(dy) > fmax(.05, 7*dt)) {
+        restart_observation(s,f);
+        return 0;
+    }
+    return 1;
+}
+
+int lumi_pose_push_v2(lumi_pose_view_v2 *s, size_t n, const lumi_pose_frame *sample) {
+    if (!s || n != sizeof(*s)) return -1;
+    if (s->used > 12 || !valid(sample)) return 0;
+    const lumi_pose_frame f = *sample, prev = s->view.input;
+    const double last = s->view.visible.yaw;
+    const int rc = lumi_pose_push_v1(&s->view,sizeof(s->view),&f);
+    if (rc <= 0) return rc;
+    if (rc == 2 || f.held || !s->mark.time_ns) {
+        if (rc == 2) { s->edge = 0; s->edge_ns = 0; }
+        restart_observation(s,f);
+        if (f.held) s->established = 1;
+        return rc;
+    }
+    /* The outward direction is clipped at the edge. Do not apply that
+     * history or the steady-motion latch to a deliberate return. */
+    if (s->edge && f.time_ns - s->edge_ns <= MAX_AGE_NS &&
+        s->edge * wrap(f.yaw-prev.yaw) >= .75*(double)(f.time_ns-prev.time_ns)*1e-9) {
+        restart_observation(s,f);
+        s->established = 1;
+        return rc;
+    }
+    if (s->steady ? keep_steady(s,f,prev) : observe_drift(s,f)) {
+        const unsigned k = (s->view.next + HISTORY - 1u) % HISTORY;
+        s->view.visible.yaw = last;
+        s->view.history[k].yaw = last;
+    }
+    return rc;
+}
+
+int lumi_pose_read_v2(const lumi_pose_view_v2 *s, size_t n, uint64_t now,
+                      uint64_t target, lumi_pose_frame *out) {
+    if (!s || n != sizeof(*s)) return -1;
+    return lumi_pose_read_v1(&s->view,sizeof(s->view),now,target,out);
+}

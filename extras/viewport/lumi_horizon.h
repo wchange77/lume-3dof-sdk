@@ -25,6 +25,13 @@ LUMI_VIEW_API size_t lumi_horizon_size_v1(void);
 LUMI_VIEW_API int lumi_horizon_step_v1(lumi_horizon_state *state, size_t size,
     double seconds, double w, double x, double y, double z, double view_pitch,
     int held, double *rotation);
+
+/* For Report 3 only. A fused pose can settle slowly even at rest. Track
+ * slow changes of the level reference only inside the level comfort band.
+ * Never alternate variants in one session without clearing the state. */
+LUMI_VIEW_API int lumi_horizon_firmware_step_v1(lumi_horizon_state *state, size_t size,
+    double seconds, double w, double x, double y, double z, double view_pitch,
+    int held, double *rotation);
 #ifdef __cplusplus
 }
 #endif
