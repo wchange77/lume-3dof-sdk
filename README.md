@@ -2,7 +2,7 @@
 
 把眼镜的传感器数据变成头部朝向。
 
-**0.5.0** · C99 · ABI 1 · [MIT](LICENSE)
+**0.6.0** · C99 · ABI 1 · [MIT](LICENSE)
 
 支持 Windows、macOS 和 Linux。
 
@@ -34,6 +34,8 @@ ctest -C Debug
 | [实时跟踪](docs/tracker.md) | 连续更新朝向，断线后重新跟踪。 |
 | [摘戴检测](include/lume3dof_wear.h) | 判断眼镜是否戴上，帮助画面回正。 |
 | [画面稳定](extras/viewport/README.md) | 减少静看时的慢滑和回头时的迟滞。 |
+| [主屏轻吸附](extras/viewport/center.md) | 回到主屏附近停稳后对齐，默认关闭。 |
+| [报文示例](examples/5251_fixed_view/README.md) | 离线核对两种长度，整数包仍在验证。 |
 | [固件说明](firmware/README.md) | 查看双键备份方法和各款数据格式。 |
 
 ## 连接眼镜
@@ -50,7 +52,7 @@ ctest -C Debug
 
 六轴跟踪无法保证全天不漂移。
 
-[测试结果](reports/0.5.0.md) · [精度对照](BENCHMARK.md) · [版本记录](reports/0.3.0.md)
+[测试结果](reports/0.6.0.md) · [精度对照](BENCHMARK.md) · [版本记录](reports/0.3.0.md)
 
 ## 开发历程
 
@@ -74,3 +76,5 @@ ctest -C Debug
 | 16 | 汇总示例、测试和版本历程。 |
 | 17 | 缩短模块说明，分开入门和技术细节。 |
 | 18 · 0.5.0 | 分开读数和画面，慢转时不补跳。 |
+| 19 | 收到两种报文和固定中心示例。 |
+| 20 · 0.6.0 | 回到主屏时轻吸附，保留边缘反转。 |

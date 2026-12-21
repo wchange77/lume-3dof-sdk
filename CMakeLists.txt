@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(lume3dof VERSION 0.5.0 LANGUAGES C)
+project(lume3dof VERSION 0.6.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -26,7 +26,8 @@ if(NOT MSVC)
 endif()
 
 # Optional screen-space policies stay separate from the raw tracker ABI.
-add_library(lume3dof_view STATIC extras/viewport/lumi_view.c extras/viewport/lumi_pose_view.c)
+add_library(lume3dof_view STATIC extras/viewport/lumi_view.c extras/viewport/lumi_pose_view.c
+    extras/viewport/lumi_center.c)
 target_include_directories(lume3dof_view PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/extras/viewport>
   $<INSTALL_INTERFACE:include>)
@@ -64,6 +65,12 @@ if(BUILD_TESTING)
     target_compile_options(lume3dof_pose_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
   add_test(NAME lume3dof.viewport COMMAND lume3dof_view_test)
+  add_executable(lume3dof_center_test tests/center_contract.c)
+  target_link_libraries(lume3dof_center_test PRIVATE lume3dof_view)
+  if(NOT MSVC)
+    target_compile_options(lume3dof_center_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME lume3dof.center COMMAND lume3dof_center_test)
 
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
@@ -83,6 +90,16 @@ if(BUILD_TESTING)
 endif()
 
 if(LUME3DOF_BUILD_EXAMPLES)
+  add_executable(lume3dof_5251_example examples/5251_fixed_view/example.c)
+  target_link_libraries(lume3dof_5251_example PRIVATE lume3dof)
+  if(NOT MSVC)
+    target_compile_options(lume3dof_5251_example PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(lume3dof_5251_example PRIVATE m)
+  endif()
+  if(BUILD_TESTING)
+    add_test(NAME lume3dof.report7_formats COMMAND lume3dof_5251_example)
+  endif()
+
   add_executable(lume3dof_basic_example examples/basic_c.c)
   target_link_libraries(lume3dof_basic_example PRIVATE lume3dof)
   if(NOT MSVC)
@@ -100,10 +117,13 @@ if(LUME3DOF_BUILD_EXAMPLES)
 endif()
 
 install(FILES LICENSE README.md DESTINATION share/lume3dof)
+install(FILES examples/5251_fixed_view/example.c examples/5251_fixed_view/README.md examples/5251_fixed_view/format.md
+        DESTINATION share/lume3dof/examples/5251_fixed_view)
 install(TARGETS lume3dof_view ARCHIVE DESTINATION lib)
-install(FILES extras/viewport/lumi_view.h extras/viewport/lumi_pose_view.h DESTINATION include)
+install(FILES extras/viewport/lumi_view.h extras/viewport/lumi_pose_view.h extras/viewport/lumi_center.h DESTINATION include)
 install(FILES extras/viewport/lumi_view.h extras/viewport/lumi_view.c
         extras/viewport/lumi_pose_view.h extras/viewport/lumi_pose_view.c extras/viewport/pose.md extras/viewport/README.md extras/viewport/integration.md
+        extras/viewport/lumi_center.h extras/viewport/lumi_center.c extras/viewport/center.md
         DESTINATION share/lume3dof/extras/viewport)
 install(TARGETS lume3dof LIBRARY DESTINATION lib RUNTIME DESTINATION bin ARCHIVE DESTINATION lib)
 install(FILES include/lume3dof.h include/lume3dof_hid.h include/lume3dof_wear.h include/lume3dof_tracker.h DESTINATION include)
