@@ -1,6 +1,6 @@
 ## 当前状态
 
-0.3.0 候选版沿用 ABI 1，核心改动提交 e8f082e。已核对 Windows、macOS 和 Linux 构建及离线回放。验证范围见 reports/0.3.0.md。
+0.3.0 候选版沿用 ABI 1，核心改动提交 e8f082e、0c69cdf。已核对 Windows、macOS 和 Linux 构建及离线回放。验证范围见 reports/0.3.0.md。
 
 ## 下一步
 
