@@ -17,9 +17,9 @@ static int clear(lumi_horizon_state *s, double *rotation) {
     return 0;
 }
 
-int lumi_horizon_step_v1(lumi_horizon_state *s, size_t size, double t,
+static int horizon(lumi_horizon_state *s, size_t size, double t,
                          double w, double x, double y, double z,
-                         double view_pitch, int held, double *rotation) {
+                         double view_pitch, int held, double *rotation, int firmware) {
     if (!s || size != sizeof(*s) || !rotation) return -1;
     const double n = w*w + x*x + y*y + z*z;
     if (!isfinite(t) || t < 0 || !isfinite(view_pitch) || fabs(view_pitch) > 360.0 ||
@@ -72,6 +72,10 @@ int lumi_horizon_step_v1(lumi_horizon_state *s, size_t size, double t,
         s->phase = LOCKED;
         s->neutral = side;
         s->smooth = side;
+        /* After locking, the startup reference is no longer needed. Use it
+         * as an anchor for persistent, sub-threshold vertical settling. */
+        s->ref_side = side;
+        s->since = t;
         s->rotation = 0;
         return 1;
     }
@@ -79,8 +83,29 @@ int lumi_horizon_step_v1(lumi_horizon_state *s, size_t size, double t,
     /* Absolute observation on every fresh sample. No integration of
      * display deltas and no relearning of a real, held head tilt. */
     s->smooth += (side - s->smooth) * -expm1(-dt / 0.032);
+    if (firmware && t - s->since >= .18) {
+        const double drift = s->smooth - s->ref_side;
+        if (fabs(s->smooth - s->neutral) < .65 && fabs(s->smooth) <= 6. &&
+            fabs(drift) <= .48 * (t - s->since)) {
+            s->neutral = s->smooth;
+        }
+        s->since = t;
+        s->ref_side = s->smooth;
+    }
     const double relative = s->smooth - s->neutral;
     s->rotation = copysign(fmax(0.0, fabs(relative) - 1.0), relative);
     *rotation = s->rotation;
     return 1;
+}
+
+int lumi_horizon_step_v1(lumi_horizon_state *s, size_t n, double t,
+                         double w, double x, double y, double z,
+                         double pitch, int held, double *angle) {
+    return horizon(s,n,t,w,x,y,z,pitch,held,angle,0);
+}
+
+int lumi_horizon_firmware_step_v1(lumi_horizon_state *s, size_t n, double t,
+                                  double w, double x, double y, double z,
+                                  double pitch, int held, double *angle) {
+    return horizon(s,n,t,w,x,y,z,pitch,held,angle,1);
 }

@@ -2,6 +2,10 @@
 
 [返回首页](../README.md) · [实时跟踪](tracker.md) · [固件资料](../firmware/README.md)
 
+## 0.8.0 固件稳画
+
+报文 3 的[接入示例](../extras/viewport/pose.md)增加慢滑判断和边缘反馈。原视窗接口保持可用。请按协议选择一种稳画方式，采集和绘制使用同一份状态。
+
 ## 0.7.0 显示校平
 
 视窗库新增[重力校平](../extras/viewport/horizon.md)。请使用未回正的四元数。跟踪器 ABI 仍为 1。

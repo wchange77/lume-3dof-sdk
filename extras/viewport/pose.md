@@ -2,6 +2,14 @@
 
 眼镜提供的是固件解算后的姿态。这个模块只处理画面，输入角度、四元数和标定参数保持原样。它没有外部航向参考。要测量动作，请保留跟踪器的原始输出。
 
+## 选用哪一版
+
+原有 v1 适合需要保留既有响应的调用方。v2 加入报文 3 的持续慢滑判断。两版的状态大小不同，不能混用。外部语言请核对 `lumi_pose_view_size_v2()`。切换版本时清空状态。
+
+v2 在刚启动或明显转动后，分段检查偏航变化、俯仰和侧倾。若多段符合近似匀速慢滑，停止累加新的水平位移。估计的速度仅在当前显示会话内有效，不作为传感器偏置。明显转动后从当前位置继续，不补跳。较慢的真实转头与相同的匀速漂移可能无法区分。
+
+绘制后反馈限幅位置和总行程。旧代次、超时和越界反馈会被忽略。若分线程，读取后先复制显示帧，再在同一把锁内反馈。边缘反馈用来保护向内的慢转，不能当成绝对航向。
+
 ## 接入
 
 编译 `lumi_pose_view.c` 时把本目录加入头文件搜索路径。也可以直接链接 CMake 生成的静态库 `lume3dof_view`。该库同时提供普通视窗与固件视窗，两条路径只能选一条。原有核心库保持 ABI 1。
@@ -13,7 +21,7 @@
 #include "lume3dof_tracker.h"
 
 /* Example using a single owner for both input and presentation. */
-static lumi_pose_view poses;
+static lumi_pose_view_v2 poses;
 static lumi_pose_pan pan;
 
 int on_pose(const lume3dof_tracking *t, uint64_t host_ns, uint64_t generation) {
@@ -25,17 +33,19 @@ int on_pose(const lume3dof_tracking *t, uint64_t host_ns, uint64_t generation) {
     f.yaw = t->yaw;
     f.pitch = t->pitch;
     f.roll = t->roll;
-    return lumi_pose_push_v1(&poses, sizeof poses, &f);
+    return lumi_pose_push_v2(&poses, sizeof poses, &f);
 }
 
 int draw(uint64_t now, double *x, double travel, double gain) {
     lumi_pose_frame f;
     uint64_t target = now > 3000000 ? now - 3000000 : 0;
-    if (lumi_pose_read_v1(&poses, sizeof poses, now, target, &f) != 1)
+    if (lumi_pose_read_v2(&poses, sizeof poses, now, target, &f) != 1)
         return 0;
     if (lumi_pose_pan_v1(&pan, sizeof pan, &f, now, *x, travel, gain) <= 0)
         return 0;
     *x = pan.x;
+    /* Before any optional visual centering. */
+    (void)lumi_pose_edge_v2(&poses, sizeof poses, f.generation, f.time_ns, *x, travel);
     /* Read f.pitch and f.roll for tilt and apply your own level reference. */
     return 1;
 }
