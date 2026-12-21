@@ -100,6 +100,29 @@ static int timing_test(void) {
     return 0;
 }
 
+static int quaternion_test(void) {
+    /* Synthetic -90 degrees around Z. Standard 26 bytes plus OS padding. */
+    uint8_t p[64] = {3, 0, 0, 0, 0x2d, 0x41, 0x3c, 0xcd};
+    p[16] = 0xd2; p[17] = 0xbe; p[18] = 0xc3; p[19] = 0x33;
+    p[25] = lume3dof_hid_checksum8(p, 25);
+    lume3dof_pose pose;
+    CHECK(lume3dof_hid_decode_quaternion(p, 26, 123, &pose));
+    CHECK(pose.time_ns == 123 && pose.flags == LUME3DOF_VALID);
+    CHECK(fabs(2.*atan2(pose.wxyz[3], pose.wxyz[0]) + 1.5707963267948966) < 1e-9);
+    CHECK(lume3dof_hid_decode_quaternion(p, 50, 124, &pose));
+    CHECK(!lume3dof_hid_decode_quaternion(p, 25, 150, &pose));
+    p[30] = 1;
+    CHECK(!lume3dof_hid_decode_quaternion(p, 50, 151, &pose));
+    p[25] ^= 1;
+    CHECK(!lume3dof_hid_decode_quaternion(p, 26, 152, &pose));
+    memset(p+4, 0, 16);
+    p[25] = lume3dof_hid_checksum8(p, 25);
+    CHECK(!lume3dof_hid_decode_quaternion(p, 26, 153, &pose));
+    CHECK(pose.time_ns == 124);
+    puts("PASS firmware quaternion, big-endian sign, checksum, norm and padding");
+    return 0;
+}
+
 static int gate_test(lume3dof *f) {
     const double bias[3] = {0., 0., .01};
     double b[3] = {0., 0., NAN};
@@ -144,7 +167,7 @@ static int gate_test(lume3dof *f) {
 int main(void) {
     lume3dof *f = lume3dof_create();
     if (!f) return 1;
-    const int failed = stream_test() || timing_test() || gate_test(f);
+    const int failed = stream_test() || timing_test() || quaternion_test() || gate_test(f);
     lume3dof_destroy(f);
     return failed;
 }

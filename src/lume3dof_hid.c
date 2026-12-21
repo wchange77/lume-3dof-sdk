@@ -275,6 +275,26 @@ static int packet_size_ok(const uint8_t *p, size_t n, size_t expected) {
     return 1;
 }
 
+int lume3dof_hid_decode_quaternion(
+    const uint8_t *packet, size_t len, uint64_t recv_ns, lume3dof_pose *out) {
+    if (!packet || !out || !packet_size_ok(packet, len, LUME3DOF_HID_QUATERNION_PACKET) ||
+        packet[0] != LUME3DOF_HID_QUATERNION_REPORT_ID ||
+        lume3dof_hid_checksum8(packet, 25) != packet[25]) return 0;
+    lume3dof_pose pose = {recv_ns, {0}, LUME3DOF_VALID};
+    double norm = 0.;
+    for (int i = 0; i < 4; ++i) {
+        const uint32_t raw = read_u32(packet + 4 + 4 * i, 0);
+        const double x = (raw >= 0x80000000u ? (double)raw - 4294967296. : (double)raw) / 1073741824.;
+        pose.wxyz[i] = x;
+        norm += x * x;
+    }
+    if (fabs(norm - 1.) > .03) return 0;
+    norm = sqrt(norm);
+    for (int i = 0; i < 4; ++i) pose.wxyz[i] /= norm;
+    *out = pose;
+    return 1;
+}
+
 /* Both supported float protocols have an eight-bit sum. Corruption must never
  * negotiate a new protocol, even in the first packets after reconnect. */
 static int check_checksum(lume3dof_hid_decoder *dec, const uint8_t *pkt, size_t len) {
