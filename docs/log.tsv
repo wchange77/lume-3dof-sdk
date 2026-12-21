@@ -9,3 +9,4 @@
 2026-12-21 15:32	Windows·Codex	SDK 0.4.0	精简三份 README，分开入门与接入细节	降低首次阅读成本，保留固件和视窗示例	README.md、firmware/guide.md、extras/viewport/integration.md	Windows 按首页构建 6 项全过，安装目录可见接入示例
 2026-12-21 18:53	Windows·Codex	SDK 0.5.0	分开固件姿态和视窗，停止补发静止位移	持续慢滑、起步跳动和边缘反转受阻	reports/0.5.0.md	Windows 三种构建各通过 7 项，双架构对照一致
 2026-12-21 19:20	Windows·Codex	SDK 0.6.0	独立主屏轻吸附，保留实验报文转换	PR #4 的固定映射阻碍反向且可能跨界跳屏	reports/0.6.0.md	三种 Windows 配置各 9 项，Mac 双架构通过，整数格式未实测
+2026-12-21 20:14	Windows·Codex	SDK 0.7.0	检查重力方向和偏航，按新鲜姿态计算画面倾角	转动和斜放时错误的水平基准可能一直保留	reports/0.7.0.md	三种 Windows 配置各 10 项，Mac 双架构和六段静止回放通过
