@@ -58,6 +58,11 @@ LUME3DOF_API void lume3dof_wear_arm_startup(lume3dof_wear *wear);
 LUME3DOF_API void lume3dof_wear_note_recenter(lume3dof_wear *wear);
 LUME3DOF_API void lume3dof_wear_set_empty_yaw_deg(lume3dof_wear *wear, double half_angle_deg);
 
+/* Host extension: product can force MOVING immediately after a fresh
+ * connection so a glasses-worn-at-plug startup still performs pickup recenter. */
+LUME3DOF_API void lume3dof_wear_set_phase(lume3dof_wear *wear, int phase);
+LUME3DOF_API int lume3dof_wear_get_phase(const lume3dof_wear *wear);
+
 /* Feeds one IMU sample (plus optional 3-axis gyro bias in rad/s, or NULL if already debiased).
  * Returns a bitmask of LUME3DOF_WEAR_EVENT_* flags. */
 LUME3DOF_API uint32_t lume3dof_wear_update(

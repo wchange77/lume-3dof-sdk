@@ -149,7 +149,7 @@ uint8_t cmd[24];
 lume3dof_hid_build_enable_uncal(seq, cmd);          // SET_REPORT_DATA_TYPE(0x14)
 // 把 cmd 写到命令口的 OUT 端点，例如接口 3 的 24 字节中断 OUT
 // 读回 24 字节响应；检查报文头、Report ID、命令码和校验和：
-int ok = lume3dof_hid_is_enable_uncal_ack(resp, 24);
+int ok = lume3dof_hid_matches_report_type_ack(resp, 24, 0x14, seq);
 
 lume3dof_hid_decoder dec;
 lume3dof_hid_decoder_init(&dec);                    // 切换报告类型后必须重新初始化
@@ -162,7 +162,7 @@ if (lume3dof_hid_decode_agm_uncal(&dec, packet, 46, recv_ns, &hs)) {
 }
 ```
 
-- `lume3dof_hid_build_set_report_type(seq, type, out)` 可切任意类型；
+- `lume3dof_hid_build_set_report_type(seq, type, out)` 只接受有效非零序号和 0x01 或 0x14；
   `lume3dof_hid_build_enable_agm()` 仍发送原厂校准类型 `0x01`。
 - `lume3dof_hid_decode_agm_uncal()` 校验 Report 7 字节和。60 秒实测显示字节 2..5 的厂商
   计时字段有约 26% 非标称步进且偶尔回退，直接积分会误判成 4 ms 帧或负间隔并触发

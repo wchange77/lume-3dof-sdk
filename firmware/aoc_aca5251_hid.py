@@ -3,7 +3,7 @@
 """AOC ACA5251 (USB 0483:5743) runtime HID control and raw-report helper.
 
 Tested on firmware 1.05.801 (bcdDevice 2.00, 512 KiB STM32 flash).
-Linux hidraw only. Needs write access to the vendor HID interfaces; run as root.
+Linux hidraw only. Device operations require existing HID access. Offline decode needs no device.
 
 The command channel is HID interface 3 (24-byte interrupt IN/OUT), which matches
 lume3dof_hid_match_interfaces(). The IMU stream is HID interface 2. Commands can
@@ -13,10 +13,12 @@ Commands:
   status             read output switch/mode/report type/rate
   raw on | off       switch to raw Report 7 (type 0x14) or calibrated Report 2 (0x01)
   biases             read AGM accel/gyro/mag bias estimates (signed Q16.16)
-  capture SEC FILE   switch to Report 7, save timestamped hex frames, restore Report 2
+  capture SEC FILE   switch to Report 7, save timestamped hex frames, restore the original type
   decode FILE        print accel/gyro/mag floats from a captured Report-7 file
 """
 import glob
+import math
+from pathlib import Path
 import os
 import select
 import struct
@@ -48,37 +50,64 @@ TYPE_AGM_CAL = 0x01
 TYPE_AGM_UNCAL = 0x14
 
 
-def find_hidraw(wanted_interface):
-    for sysdir in sorted(glob.glob("/sys/class/hidraw/hidraw*")):
+def find_pair():
+    # Match sibling USB interfaces of exactly one physical device.
+    devices = {}
+    for name in glob.glob("/sys/class/hidraw/hidraw*"):
+        node = Path(name)
         try:
-            uevent = open(sysdir + "/device/uevent").read()
-            if USB_ID not in uevent:
+            hid = (node / "device").resolve(strict=True)
+            if USB_ID not in (hid / "uevent").read_text():
                 continue
-            iface = open(sysdir + "/device/../bInterfaceNumber").read().strip()
-            if iface == wanted_interface:
-                return "/dev/" + os.path.basename(sysdir)
+            iface = (hid.parent / "bInterfaceNumber").read_text().strip()
+            if iface in (CMD_INTERFACE, IMU_INTERFACE):
+                group = devices.setdefault(hid.parent.parent, {})
+                if iface in group:
+                    raise RuntimeError("ambiguous HID interface")
+                group[iface] = "/dev/" + node.name
         except OSError:
-            pass
-    raise SystemExit(f"AOC glasses HID interface {wanted_interface} not found")
+            continue
+    if len(devices) != 1 or len(next(iter(devices.values()))) != 2:
+        raise RuntimeError("expected exactly one complete USB device")
+    group = next(iter(devices.values()))
+    return group[CMD_INTERFACE], group[IMU_INTERFACE]
+
+
+def reply_payload(frame, cmd, seq, data):
+    if (len(frame) != CMD_PACKET or frame[:2] != b"\x05\xaa"
+            or not 1 <= frame[2] <= 16 or frame[3:6] != bytes((3, cmd, seq))
+            or not seq or sum(frame[:23]) & 255 != frame[23]):
+        return None
+    payload = frame[6:6+frame[2]]
+    if cmd == CMD_GET_AGM_BIASES and (len(payload) < 15 or payload[:1] != data):
+        return None
+    if cmd in (CMD_GET_DATA_TYPE, CMD_GET_OUTPUT_SW, CMD_SET_DATA_TYPE) and len(payload) != 1:
+        return None
+    return payload
 
 
 class Device:
     def __init__(self):
-        self.cmd_path = find_hidraw(CMD_INTERFACE)
-        self.data_path = find_hidraw(IMU_INTERFACE)
+        self.cmd_path, self.data_path = find_pair()
         self.fd = os.open(self.cmd_path, os.O_RDWR | os.O_NONBLOCK)
         self.data_fd = None
+        try:
+            self.data_fd = os.open(self.data_path, os.O_RDONLY | os.O_NONBLOCK)
+            if find_pair() != (self.cmd_path, self.data_path):
+                raise RuntimeError("device changed while opening")
+            for fd, path in ((self.fd, self.cmd_path), (self.data_fd, self.data_path)):
+                if not os.path.samestat(os.fstat(fd), os.stat(path)):
+                    raise RuntimeError("HID node was replaced")
+        except BaseException:
+            self.close()
+            raise
+        self.sequence = os.urandom(1)[0]
         self.buffer = bytearray()
         self.data_buffer = bytearray()
-        self.pending = []
 
-    @staticmethod
-    def fresh_sequence():
-        # The glasses ignore a sequence number just used by the previous request.
-        while True:
-            value = os.urandom(1)[0]
-            if value:
-                return value
+    def fresh_sequence(self):
+        self.sequence = self.sequence % 255 + 1
+        return self.sequence
 
     def _extract_reports(self):
         frames = []
@@ -95,13 +124,13 @@ class Device:
 
     def _read_available(self):
         frames = []
-        while True:
+        for _ in range(32):
             try:
                 chunk = os.read(self.fd, 4096)
-            except (BlockingIOError, OSError):
+            except BlockingIOError:
                 break
             if not chunk:
-                break
+                raise OSError("HID disconnected")
             self.buffer.extend(chunk)
             frames.extend(self._extract_reports())
         return frames
@@ -129,10 +158,11 @@ class Device:
         packet[5] = seq
         packet[6:6 + len(data)] = data
         packet[23] = sum(packet[:23]) & 0xFF
-        os.write(self.fd, packet)  # SDK uses the 24-byte command interface.
+        if os.write(self.fd, packet) != CMD_PACKET:
+            raise OSError("short command write")
         return seq
 
-    def request(self, cmd, data=b"", timeout=0.5, attempts=20):
+    def request(self, cmd, data=b"", timeout=0.5, attempts=3):
         for _ in range(attempts):
             self.drain()
             seq = self.write_command(cmd, data)
@@ -142,22 +172,24 @@ class Device:
                 if not ready:
                     continue
                 for frame in self._read_available():
-                    if (len(frame) >= CMD_PACKET and frame[0] == REPORT_CTRL_ID
-                            and frame[1] == 0xAA and frame[4] == cmd
-                            and frame[5] == seq):
-                        n = frame[2]
-                        if 6 + n <= CMD_PACKET - 1:
-                            return frame[6:6 + n]
+                    result = reply_payload(frame, cmd, seq, data)
+                    if result is not None:
+                        return result
             time.sleep(0.05)
         raise RuntimeError(f"no HID reply for cmd 0x{cmd:02x}")
 
     def get_type(self):
-        return self.request(CMD_GET_DATA_TYPE)[0]
+        data = self.request(CMD_GET_DATA_TYPE)
+        if data not in (b"\x01", b"\x14"):
+            raise RuntimeError("unknown current mode")
+        return data[0]
 
     def set_type(self, value):
-        reply = self.request(CMD_SET_DATA_TYPE, bytes([value]))
-        if reply and reply[0] not in (value, 0):
-            raise RuntimeError(f"set report type rejected: {reply.hex()}")
+        if value not in (TYPE_AGM_UNCAL, TYPE_AGM_CAL):
+            raise ValueError("invalid report type")
+        reply = self.request(CMD_SET_DATA_TYPE, bytes([value]), attempts=1)
+        if reply != bytes([value]):
+            raise RuntimeError("set report type not acknowledged")
         time.sleep(0.1)
         actual = self.get_type()
         if actual != value:
@@ -177,17 +209,15 @@ class Device:
         return result
 
     def read_data_frame(self, timeout=0.2):
-        if self.data_fd is None:
-            self.data_fd = os.open(self.data_path, os.O_RDONLY | os.O_NONBLOCK)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            while True:
+            for _ in range(32):
                 try:
                     chunk = os.read(self.data_fd, 4096)
-                except (BlockingIOError, OSError):
+                except BlockingIOError:
                     break
                 if not chunk:
-                    break
+                    raise OSError("IMU disconnected")
                 self.data_buffer.extend(chunk)
             while self.data_buffer:
                 size = REPORT_LENGTHS.get(self.data_buffer[0])
@@ -213,15 +243,72 @@ def decode_report7(frame):
         raise ValueError("not a 46-byte Report 7")
     if (sum(frame[:45]) & 0xFF) != frame[45]:
         raise ValueError("bad Report-7 checksum")
+    xyz = struct.unpack_from("<9f", frame, 9)
+    if (not all(map(math.isfinite, xyz)) or not .2 < math.sqrt(sum(x*x for x in xyz[:3])) < 8
+            or any(abs(x) > 2500 for x in xyz[3:6])):
+        raise ValueError("invalid Report-7 measurements")
     return (struct.unpack_from("<3f", frame, 9),
             struct.unpack_from("<3f", frame, 21),
             struct.unpack_from("<3f", frame, 33))
 
 
+def capture(dev, seconds, out):
+    if not math.isfinite(seconds) or not 0 < seconds <= 3600:
+        raise ValueError("bad capture duration")
+    original = dev.get_type()
+    if original not in (TYPE_AGM_UNCAL, TYPE_AGM_CAL):
+        raise RuntimeError("refusing to write an unknown mode")
+    changed = original != TYPE_AGM_UNCAL
+    count = 0
+    try:
+        if changed:
+            dev.set_type(TYPE_AGM_UNCAL)
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            frame = dev.read_data_frame()
+            if frame is None or frame[0] != REPORT_RAW_ID:
+                continue
+            decode_report7(frame)
+            out.write(f"{time.monotonic_ns()} {frame.hex()}\n")
+            count += 1
+        if not count:
+            raise RuntimeError("no valid Report-7 samples")
+    finally:
+        if changed and dev.get_type() != original:
+            if dev.set_type(original) != original:
+                raise RuntimeError("mode restore failed")
+    return count
+
+
+def decode_file(path):
+    count = bad = last = 0
+    with open(path, encoding="ascii") as src:
+        for line in src:
+            try:
+                stamp, hex_data = line.split()
+                if (not stamp.isdecimal() or not last < int(stamp) < 2**64
+                        or len(hex_data) != 92):
+                    raise ValueError("bad timestamp or length")
+                last = int(stamp)
+                accel, gyro, mag = decode_report7(bytes.fromhex(hex_data))
+            except ValueError:
+                bad += 1
+                continue
+            if count < 5:
+                print(f"accel {accel}  gyro {gyro}  mag {mag}")
+            count += 1
+    print("valid frames:", count, "rejected:", bad)
+    return 0 if count and not bad else 2
+
+
 def main():
-    if len(sys.argv) < 2:
+    args = sys.argv[1:]
+    if len(args) == 2 and args[0] == "decode":
+        return decode_file(args[1])
+    if not (args in (["status"], ["biases"], ["raw", "on"], ["raw", "off"])
+            or len(args) == 3 and args[0] == "capture"):
         raise SystemExit(__doc__)
-    action = sys.argv[1]
+    action = args[0]
     dev = Device()
     print("command hidraw:", dev.cmd_path, " IMU hidraw:", dev.data_path)
     try:
@@ -230,53 +317,27 @@ def main():
             print("output mode   :", dev.request(CMD_GET_OUTPUT_MODE)[0])
             print("report data   :", hex(dev.get_type()))
             print("report rate   :", dev.request(CMD_GET_REPORT_RATE)[0])
-        elif action == "raw" and len(sys.argv) == 3:
-            if sys.argv[2] == "on":
-                print("report data type ->", hex(dev.set_type(TYPE_AGM_UNCAL)))
-            elif sys.argv[2] == "off":
-                print("report data type ->", hex(dev.set_type(TYPE_AGM_CAL)))
-            else:
-                raise SystemExit("raw on|off")
+        elif action == "raw":
+            wanted = TYPE_AGM_UNCAL if args[1] == "on" else TYPE_AGM_CAL
+            before = dev.get_type()
+            if before != wanted:
+                try:
+                    dev.set_type(wanted)
+                except BaseException:
+                    if dev.get_type() != before:
+                        dev.set_type(before)
+                    raise
+            print("report data type ->", hex(wanted))
         elif action == "biases":
             for name, vals in dev.read_biases().items():
                 print(f"{name}: " + " ".join(f"{v:.5f}" for v in vals))
-        elif action == "capture" and len(sys.argv) == 4:
-            seconds = float(sys.argv[2])
-            outpath = sys.argv[3]
-            print("report data type ->", hex(dev.set_type(TYPE_AGM_UNCAL)))
-            count = 0
-            try:
-                with open(outpath, "w") as out:
-                    deadline = time.monotonic() + seconds
-                    while time.monotonic() < deadline:
-                        frame = dev.read_data_frame()
-                        if frame is not None and frame[0] == REPORT_RAW_ID:
-                            out.write(f"{time.time_ns()} {frame.hex()}\n")
-                            count += 1
-            finally:
-                time.sleep(0.08)
-                print("restored report data type ->",
-                      hex(dev.set_type(TYPE_AGM_CAL)))
-            print("wrote", count, "Report-7 frames to", outpath)
-        elif action == "decode" and len(sys.argv) == 3:
-            count = 0
-            for line in open(sys.argv[2]):
-                parts = line.split()
-                if len(parts) != 2:
-                    continue
-                try:
-                    accel, gyro, mag = decode_report7(bytes.fromhex(parts[1]))
-                except ValueError:
-                    continue
-                if count < 5:
-                    print(f"accel {accel}  gyro {gyro}  mag {mag}")
-                count += 1
-            print("valid frames:", count)
-        else:
-            raise SystemExit(__doc__)
+        elif action == "capture":
+            with open(args[2], "x", encoding="ascii") as out:
+                count = capture(dev, float(args[1]), out)
+            print("wrote", count, "Report-7 frames to", args[2])
     finally:
         dev.close()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

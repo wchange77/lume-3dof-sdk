@@ -1,6 +1,20 @@
 /* SPDX-License-Identifier: MIT */
 #define LUME3DOF_BUILD
 #include "lume3dof_hid.h"
+#include "lume3dof_wear.h"
+#include <limits.h>
+
+size_t lume3dof_layout_size(unsigned kind) {
+    switch (kind) {
+    case 1: return sizeof(lume3dof_sample);
+    case 2: return sizeof(lume3dof_pose);
+    case 3: return sizeof(lume3dof_hid_sample);
+    case 4: return sizeof(lume3dof_hid_decoder);
+    case 5: return sizeof(lume3dof_wear_config);
+    case 6: return sizeof(lume3dof_wear);
+    default: return 0;
+    }
+}
 
 #include <math.h>
 #include <string.h>
@@ -14,12 +28,8 @@ static const uint8_t k_report_type_agm_uncal = 0x14;
 
 static const double k_max_raw_accel_abs = 200.0;
 static const double k_min_raw_accel_norm = 0.05;
-static const double k_max_raw_gyro_dps = 4000.0;
-static const double k_accel_g_upper = 2.5;
-static const double k_accel_mps2_lower = 5.0;
+static const double k_max_raw_gyro_dps = 2500.0;
 static const double k_gravity_rel_tol = 0.25;
-
-static const int k_checksum_latch_streak = 4;
 static const uint32_t k_min_us_delta = 200u;
 static const uint32_t k_max_us_delta = 100000u;
 static const uint32_t k_min_ms_delta = 1u;
@@ -127,7 +137,7 @@ int lume3dof_hid_match_interfaces(
             !iface->endpoints) {
             continue;
         }
-        if (imu_idx < 0 && iface->interface_number != cmd_id) {
+        if (iface->interface_number != cmd_id && iface->index != cmd_idx) {
             int found_in = -1;
             for (size_t e = 0; e < iface->endpoint_count; ++e) {
                 const lume3dof_hid_endpoint *ep = &iface->endpoints[e];
@@ -141,13 +151,14 @@ int lume3dof_hid_match_interfaces(
                 }
             }
             if (found_in >= 0) {
+                if (imu_idx >= 0) return 0;
                 imu_idx = iface->index;
                 imu_id = iface->interface_number;
                 imu_in = found_in;
                 continue;
             }
         }
-        if (cmd_idx < 0 && iface->index != imu_idx && iface->interface_number != imu_id) {
+        if (iface->index != imu_idx && iface->interface_number != imu_id) {
             int found_in = -1, found_out = -1;
             for (size_t e = 0; e < iface->endpoint_count; ++e) {
                 const lume3dof_hid_endpoint *ep = &iface->endpoints[e];
@@ -159,6 +170,7 @@ int lume3dof_hid_match_interfaces(
                 if (found_out < 0 && ep->direction == LUME3DOF_USB_DIR_OUT) found_out = (int)e;
             }
             if (found_in >= 0 && found_out >= 0) {
+                if (cmd_idx >= 0) return 0;
                 cmd_idx = iface->index;
                 cmd_id = iface->interface_number;
                 cmd_in = found_in;
@@ -192,6 +204,8 @@ void lume3dof_hid_build_set_report_type(
     uint8_t sequence, uint8_t report_type, uint8_t out_packet[24]) {
     if (!out_packet) return;
     memset(out_packet, 0, LUME3DOF_HID_CMD_PACKET);
+    if (!sequence || (report_type != k_report_type_agm &&
+                      report_type != k_report_type_agm_uncal)) return;
     out_packet[0] = 0x05;
     out_packet[1] = 0xAA;
     out_packet[2] = 0x01;
@@ -208,14 +222,20 @@ void lume3dof_hid_build_enable_uncal(uint8_t sequence, uint8_t out_packet[24]) {
 }
 
 int lume3dof_hid_is_enable_agm_ack(const uint8_t *packet, size_t len) {
-    if (!packet || len < 7) return 0;
-    return (packet[0] != 0 || packet[1] != 0) && packet[6] == k_report_type_agm;
+    return lume3dof_hid_is_set_report_type_ack(packet, len, k_report_type_agm);
+}
+
+int lume3dof_hid_matches_report_type_ack(
+    const uint8_t *packet, size_t len, uint8_t report_type, uint8_t sequence) {
+    return sequence && lume3dof_hid_is_set_report_type_ack(packet, len, report_type) &&
+           packet[5] == sequence;
 }
 
 int lume3dof_hid_is_set_report_type_ack(
     const uint8_t *packet, size_t len, uint8_t report_type) {
-    if (!packet || len < LUME3DOF_HID_CMD_PACKET) return 0;
-    return packet[0] == 0x05 && packet[1] == 0xAA && packet[2] >= 1 &&
+    if (!packet || len != LUME3DOF_HID_CMD_PACKET) return 0;
+    return packet[0] == 0x05 && packet[1] == 0xAA && packet[2] == 1 &&
+           packet[5] != 0 && (report_type == k_report_type_agm || report_type == k_report_type_agm_uncal) &&
            packet[3] == 0x03 && packet[4] == k_cmd_report_data_type &&
            packet[6] == report_type &&
            lume3dof_hid_checksum8(packet, LUME3DOF_HID_CMD_PACKET - 1) ==
@@ -230,6 +250,7 @@ int lume3dof_hid_is_enable_uncal_ack(const uint8_t *packet, size_t len) {
 void lume3dof_hid_decoder_init(lume3dof_hid_decoder *dec) {
     if (!dec) return;
     memset(dec, 0, sizeof(*dec));
+    dec->checksum_policy = LUME3DOF_CSUM_ENFORCED;
     dec->nominal_sample_ns = k_default_nominal_sample_ns;
 }
 
@@ -243,30 +264,27 @@ double lume3dof_hid_sample_rate_hz(const lume3dof_hid_decoder *dec) {
     return 1e9 / dec->nominal_sample_ns;
 }
 
+int lume3dof_hid_units_ready(const lume3dof_hid_decoder *dec) {
+    return dec && (dec->active_report == LUME3DOF_HID_AGM_UNCAL_REPORT_ID ||
+                   (dec->active_report == LUME3DOF_HID_AGM_REPORT_ID && dec->accel_scale > 0.));
+}
+
+static int packet_size_ok(const uint8_t *p, size_t n, size_t expected) {
+    if (n != expected && n != 50 && n != 64) return 0;
+    for (size_t i = expected; i < n; ++i) if (p[i] != 0) return 0;
+    return 1;
+}
+
+/* Both supported float protocols have an eight-bit sum. Corruption must never
+ * negotiate a new protocol, even in the first packets after reconnect. */
 static int check_checksum(lume3dof_hid_decoder *dec, const uint8_t *pkt, size_t len) {
-    if (dec->checksum_policy == LUME3DOF_CSUM_DISABLED) return 1;
-    const uint8_t expected = pkt[len - 1];
-    const uint8_t computed = lume3dof_hid_checksum8(pkt, len - 1);
-    if (computed == expected) {
-        if (dec->checksum_policy == LUME3DOF_CSUM_PROBING) {
-            dec->checksum_mismatches = 0;
-            dec->checksum_matches++;
-            if (dec->checksum_matches >= k_checksum_latch_streak) {
-                dec->checksum_policy = LUME3DOF_CSUM_ENFORCED;
-            }
-        }
-        return 1;
+    dec->checksum_policy = LUME3DOF_CSUM_ENFORCED;
+    if (lume3dof_hid_checksum8(pkt, len - 1) != pkt[len - 1]) {
+        if (dec->checksum_mismatches < INT_MAX) ++dec->checksum_mismatches;
+        return 0;
     }
-    if (dec->checksum_policy == LUME3DOF_CSUM_ENFORCED) return 0;
-    dec->checksum_matches = 0;
-    if (matches_byte_order(pkt, 1) || matches_byte_order(pkt, 0)) {
-        dec->checksum_mismatches++;
-        if (dec->checksum_mismatches >= k_checksum_latch_streak) {
-            dec->checksum_policy = LUME3DOF_CSUM_DISABLED;
-            return 1;
-        }
-    }
-    return 0;
+    if (dec->checksum_matches < INT_MAX) ++dec->checksum_matches;
+    return 1;
 }
 
 /* Returns 1 for LE, 0 for BE, -1 when undecided/invalid. */
@@ -333,7 +351,7 @@ static void reset_clock_cal(lume3dof_hid_decoder *dec, uint64_t recv_ns) {
     dec->cal_packets = 0;
 }
 
-static void accumulate_clock_cal(lume3dof_hid_decoder *dec, uint32_t delta_ticks, uint64_t recv_ns) {
+static void accumulate_clock_cal(lume3dof_hid_decoder *dec, uint32_t delta_ticks, uint64_t recv_ns, uint16_t samples) {
     if (recv_ns == 0) return;
     if (dec->cal_start_recv_ns == 0 || recv_ns < dec->cal_prev_recv_ns ||
         (recv_ns - dec->cal_prev_recv_ns) > k_clock_cal_max_jitter_ns) {
@@ -342,7 +360,7 @@ static void accumulate_clock_cal(lume3dof_hid_decoder *dec, uint32_t delta_ticks
     }
     dec->cal_prev_recv_ns = recv_ns;
     dec->cal_accum_ticks += delta_ticks;
-    dec->cal_packets++;
+    dec->cal_packets += samples ? samples : 1;
     const uint64_t elapsed = recv_ns - dec->cal_start_recv_ns;
     if (elapsed >= k_clock_cal_window_ns &&
         dec->cal_packets >= k_clock_cal_min_packets &&
@@ -412,68 +430,50 @@ static int advance_timestamp(
         *out_ns = 0ull;
         return 1;
     }
-    const uint16_t counter_delta = (uint16_t)(raw_counter - dec->prev_counter);
+    const uint16_t prev = dec->prev_counter;
+    const uint16_t count = (prev >= 9750u && prev < 10000u && raw_counter < 250u)
+        ? (uint16_t)(10000u + raw_counter - prev) : (uint16_t)(raw_counter - prev);
+    const uint32_t delta = raw_ts - dec->prev_raw_ts; /* natural uint32 wrap */
+    const uint64_t pause = dec->cal_prev_recv_ns && recv_ns > dec->cal_prev_recv_ns
+        ? recv_ns - dec->cal_prev_recv_ns : 0;
+    if (!count && (!delta || dec->has_active_counter)) return 0;
+    const int counter_ok = count >= 1 && count <= k_max_counter_fallback_step;
+    if (counter_ok) dec->has_active_counter = 1;
+    if (!dec->ns_per_tick && delta) {
+        if (delta >= k_min_us_delta && delta <= k_max_us_delta) dec->ns_per_tick = 1000.;
+        else if (delta >= k_min_ms_delta && delta <= k_max_ms_delta) dec->ns_per_tick = 1000000.;
+    }
+    double step = (double)delta * dec->ns_per_tick;
+    const double expected = (double)count * dec->nominal_sample_ns;
+    const int reset = (dec->has_active_counter && !counter_ok) ||
+        (delta && (!dec->ns_per_tick || step > LUME3DOF_MAX_INTERVAL_NS)) ||
+        (counter_ok && expected > LUME3DOF_MAX_INTERVAL_NS) ||
+        pause > LUME3DOF_MAX_INTERVAL_NS;
     dec->prev_counter = raw_counter;
-    if (counter_delta >= 1u && counter_delta <= k_max_counter_fallback_step) {
-        dec->has_active_counter = 1;
-    }
-    const uint32_t delta = (uint32_t)(raw_ts - dec->prev_raw_ts);
     dec->prev_raw_ts = raw_ts;
-
-    if (delta == 0u) {
-        if (!dec->has_active_counter || counter_delta == 0u || dec->ns_per_tick == 0.0) {
-            reset_clock_cal(dec, recv_ns);
-            if (dec->ns_per_tick == 0.0) {
-                *out_ns = 0ull;
-                return 1;
-            }
-            return 0;
-        }
-        *out_ns = advance_step_ns(dec, (double)counter_delta * dec->nominal_sample_ns, recv_ns, 1);
-        return 1;
+    if (reset) {
+        /* Never return a second origin. Advance beyond the host gap gate so
+         * a discontinuity invalidates the window instead of adding motion. */
+        dec->clock_calibrated = 0;
+        dec->ns_per_tick = 0;
+        dec->nominal_sample_ns = k_default_nominal_sample_ns;
+        *out_ns = advance_step_ns(dec, pause > LUME3DOF_MAX_INTERVAL_NS && pause <= k_max_step_ns
+            ? (double)pause : 101000000., recv_ns, 1);
+        return *out_ns != 0;
     }
-    if (dec->ns_per_tick == 0.0) {
-        if (delta >= k_min_us_delta && delta <= k_max_us_delta) {
-            dec->ns_per_tick = 1000.0;
-            dec->accumulated_ns = (uint64_t)delta * 1000ull;
-            dec->accumulated_frac_ns = 0.0;
-            accumulate_clock_cal(dec, delta, recv_ns);
-            *out_ns = dec->accumulated_ns;
-            return 1;
+    if (counter_ok) {
+        /* The 500 Hz family may use 1799/1800 ticks per 2 ms. Before clock
+         * calibration use the counter, not a guessed microsecond scale. */
+        if (!delta || step < expected * 0.5 || step > expected * 2.0) {
+            *out_ns = advance_step_ns(dec, expected, recv_ns, 1);
+            return *out_ns != 0;
         }
-        if (delta >= k_min_ms_delta && delta <= k_max_ms_delta) {
-            dec->ns_per_tick = 1000000.0;
-            dec->accumulated_ns = (uint64_t)delta * 1000000ull;
-            dec->accumulated_frac_ns = 0.0;
-            accumulate_clock_cal(dec, delta, recv_ns);
-            *out_ns = dec->accumulated_ns;
-            return 1;
-        }
-        reset_clock_cal(dec, recv_ns);
-        *out_ns = 0ull;
-        return 1;
+        if (!dec->clock_calibrated || count != 1) step = expected;
     }
-    const double step_exact = (double)delta * dec->ns_per_tick;
-    if (dec->has_active_counter &&
-        counter_delta >= 1u && counter_delta <= k_max_counter_fallback_step &&
-        dec->clock_calibrated) {
-        const double expected_ns = (double)counter_delta * dec->nominal_sample_ns;
-        if (!isfinite(step_exact) || step_exact < expected_ns * 0.5 || step_exact > expected_ns * 2.0) {
-            *out_ns = advance_step_ns(dec, expected_ns, recv_ns, 1);
-            return 1;
-        }
-    }
-    if (!isfinite(step_exact) || step_exact > (double)k_max_step_ns) {
-        reset_clock_cal(dec, recv_ns);
-        const uint64_t jumped = dec->accumulated_ns + 2000000000ull;
-        dec->accumulated_ns = (jumped > k_max_accum_ns) ? 0ull : jumped;
-        dec->accumulated_frac_ns = 0.0;
-        *out_ns = 0ull;
-        return 1;
-    }
-    accumulate_clock_cal(dec, delta, recv_ns);
-    *out_ns = advance_step_ns(dec, (double)delta * dec->ns_per_tick, recv_ns, 0);
-    return 1;
+    if (step <= 0. || step > k_max_step_ns) return 0;
+    accumulate_clock_cal(dec, delta, recv_ns, count);
+    *out_ns = advance_step_ns(dec, step, recv_ns, 0);
+    return *out_ns != 0;
 }
 
 int lume3dof_hid_decode(
@@ -482,12 +482,19 @@ int lume3dof_hid_decode(
     size_t len,
     uint64_t recv_ns,
     lume3dof_hid_sample *out) {
-    if (!dec || !packet || !out || len < LUME3DOF_HID_AGM_PACKET) return 0;
-    if (packet[0] != LUME3DOF_HID_AGM_REPORT_ID) return 0;
+    if (!dec || !packet || !out ||
+        !packet_size_ok(packet, len, LUME3DOF_HID_AGM_PACKET) ||
+        (recv_ns && recv_ns < dec->cal_prev_recv_ns)) return 0;
+    if (packet[0] != LUME3DOF_HID_AGM_REPORT_ID ||
+        (dec->active_report && dec->active_report != packet[0])) return 0;
     if (!check_checksum(dec, packet, LUME3DOF_HID_AGM_PACKET)) return 0;
 
-    const int le = resolve_byte_order(dec, packet);
-    if (le < 0) return 0;
+    lume3dof_hid_decoder next = *dec;
+    const int le = resolve_byte_order(&next, packet);
+    if (le < 0) {
+        if (next.has_pending_ambiguous_ts) *dec = next;
+        return 0;
+    }
 
     const float raw_ax = read_f32(packet + 9, le);
     const float raw_ay = read_f32(packet + 13, le);
@@ -499,21 +506,20 @@ int lume3dof_hid_decode(
     const float raw_my = read_f32(packet + 37, le);
     const float raw_mz = read_f32(packet + 41, le);
 
-    if (!plausible_agm_floats(raw_ax, raw_ay, raw_az, raw_gx, raw_gy, raw_gz)) return 0;
+    if (!plausible_agm_floats(raw_ax, raw_ay, raw_az, raw_gx, raw_gy, raw_gz) ||
+        !isfinite(raw_mx) || !isfinite(raw_my) || !isfinite(raw_mz)) return 0;
 
     double scale = dec->accel_scale;
+    const double norm = sqrt((double)raw_ax * raw_ax + (double)raw_ay * raw_ay + (double)raw_az * raw_az);
     if (scale <= 0.0) {
-        const double norm = sqrt((double)raw_ax * raw_ax + (double)raw_ay * raw_ay + (double)raw_az * raw_az);
-        if (norm <= k_accel_g_upper) {
-            dec->accel_scale = k_gravity;
-            scale = k_gravity;
-        } else if (norm >= k_accel_mps2_lower) {
-            dec->accel_scale = 1.0;
-            scale = 1.0;
-        } else {
-            scale = 1.0;
-        }
+        /* Provisional conversion only near 1 g or 9.81 m/s². Do not latch a
+         * single impact or a repeated packet as the unit for the connection. */
+        const int vote = fabs(norm - 1.) < .15 ? 1 :
+                         fabs(norm / k_gravity - 1.) < .15 ? -1 : 0;
+        if (!vote) { dec->scale_votes = 0; return 0; }
+        scale = vote > 0 ? k_gravity : 1.;
     }
+    if (norm * scale <= .2 * k_gravity || norm * scale >= 8. * k_gravity) return 0;
 
     lume3dof_sample s = {
         .time_ns = 0,
@@ -525,7 +531,14 @@ int lume3dof_hid_decode(
     const uint16_t raw_counter = read_u16(packet + 3, le);
     const uint32_t raw_ts = read_u32(packet + 45, le);
     uint64_t sample_ns = 0;
-    if (!advance_timestamp(dec, raw_ts, raw_counter, recv_ns, &sample_ns)) return 0;
+    if (!advance_timestamp(&next, raw_ts, raw_counter, recv_ns, &sample_ns)) return 0;
+    if (next.accel_scale <= 0.) {
+        const int vote = scale == k_gravity ? 1 : -1;
+        next.scale_votes = (int8_t)(next.scale_votes * vote > 0 ? next.scale_votes + vote : vote);
+        if (next.scale_votes * vote >= 3) next.accel_scale = scale;
+    }
+    next.active_report = packet[0];
+    *dec = next;
     s.time_ns = sample_ns;
 
     *out = (lume3dof_hid_sample){
@@ -543,7 +556,7 @@ int lume3dof_hid_decode(
  * monotonic clock by sequence delta * calibrated period, using the monotonic
  * host receive clock only for slow rate calibration and pause detection. */
 static int uncal_push_elapsed(lume3dof_hid_decoder *dec, double step_ns) {
-    if (!isfinite(step_ns) || step_ns <= 0.0) return 0;
+    if (!isfinite(step_ns) || step_ns <= 0.0 || step_ns >= (double)k_max_accum_ns) return 0;
     const double total = step_ns + dec->accumulated_frac_ns;
     const double rounded = floor(total + 0.5);
     const uint64_t whole = (rounded < 1.0) ? 1ull : (uint64_t)rounded;
@@ -615,8 +628,7 @@ static int advance_uncal_timestamp(
     const double nominal = dec->nominal_sample_ns > 0.0
         ? dec->nominal_sample_ns : k_default_nominal_sample_ns;
     const double sequence_elapsed = (double)delta * nominal;
-    const int host_paused = recv_delta > 100000000ull &&
-        (delta == 0 || (double)recv_delta > sequence_elapsed * 2.0 + 50000000.0);
+    const int host_paused = recv_delta > LUME3DOF_MAX_INTERVAL_NS;
     if (host_paused) {
         /* Sensor/USB stopped producing; keep the real wall gap so lume3dof sets
          * LUME3DOF_GAP instead of integrating across the pause as if continuous. */
@@ -631,7 +643,8 @@ static int advance_uncal_timestamp(
     if (delta == 0) return 0; /* duplicate frame */
     dec->prev_counter = raw_counter;
     if (!uncal_push_elapsed(dec, sequence_elapsed)) return 0;
-    uncal_calibrate_host_period(dec, delta, recv_ns);
+    if (sequence_elapsed > LUME3DOF_MAX_INTERVAL_NS) reset_clock_cal(dec, recv_ns);
+    else uncal_calibrate_host_period(dec, delta, recv_ns);
     *out_ns = dec->accumulated_ns;
     return 1;
 }
@@ -642,8 +655,11 @@ int lume3dof_hid_decode_agm_uncal(
     size_t len,
     uint64_t recv_ns,
     lume3dof_hid_sample *out) {
-    if (!dec || !packet || !out || len < LUME3DOF_HID_AGM_UNCAL_PACKET) return 0;
-    if (packet[0] != LUME3DOF_HID_AGM_UNCAL_REPORT_ID) return 0;
+    if (!dec || !packet || !out ||
+        !packet_size_ok(packet, len, LUME3DOF_HID_AGM_UNCAL_PACKET) ||
+        (recv_ns && recv_ns < dec->cal_prev_recv_ns)) return 0;
+    if (packet[0] != LUME3DOF_HID_AGM_UNCAL_REPORT_ID ||
+        (dec->active_report && dec->active_report != packet[0])) return 0;
     if (!check_checksum(dec, packet, LUME3DOF_HID_AGM_UNCAL_PACKET)) return 0;
 
     const float raw_ax = read_f32(packet + 9, 1);
@@ -655,7 +671,8 @@ int lume3dof_hid_decode_agm_uncal(
     const float raw_mx = read_f32(packet + 33, 1);
     const float raw_my = read_f32(packet + 37, 1);
     const float raw_mz = read_f32(packet + 41, 1);
-    if (!plausible_agm_floats(raw_ax, raw_ay, raw_az, raw_gx, raw_gy, raw_gz)) return 0;
+    if (!plausible_agm_floats(raw_ax, raw_ay, raw_az, raw_gx, raw_gy, raw_gz) ||
+        !isfinite(raw_mx) || !isfinite(raw_my) || !isfinite(raw_mz)) return 0;
 
     lume3dof_sample s = {
         .time_ns = 0,
@@ -668,10 +685,15 @@ int lume3dof_hid_decode_agm_uncal(
     };
     if (!valid_imu_vec(&s)) return 0;
 
+    const double a2 = (double)raw_ax * raw_ax + (double)raw_ay * raw_ay + (double)raw_az * raw_az;
+    if (a2 <= 0.04 || a2 >= 64.) return 0;
     const uint16_t raw_counter = packet[1];
     const uint32_t raw_ts = read_u32(packet + 2, 1);
     uint64_t sample_ns = 0;
-    if (!advance_uncal_timestamp(dec, (uint8_t)raw_counter, recv_ns, &sample_ns)) return 0;
+    lume3dof_hid_decoder next = *dec;
+    if (!advance_uncal_timestamp(&next, (uint8_t)raw_counter, recv_ns, &sample_ns)) return 0;
+    next.active_report = packet[0];
+    *dec = next;
     s.time_ns = sample_ns;
     *out = (lume3dof_hid_sample){
         .sample = s,

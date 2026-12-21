@@ -12,23 +12,7 @@
 #include <string.h>
 #include <math.h>
 
-static int hex_nibble(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
-
-static int parse_hex(const char *hex, unsigned char *out, size_t bytes) {
-    if (!hex || !out || strlen(hex) != bytes * 2) return 0;
-    for (size_t i = 0; i < bytes; ++i) {
-        const int hi = hex_nibble(hex[2 * i]);
-        const int lo = hex_nibble(hex[2 * i + 1]);
-        if (hi < 0 || lo < 0) return 0;
-        out[i] = (unsigned char)((hi << 4) | lo);
-    }
-    return 1;
-}
+#include "capture.h"
 
 static double yaw_deg(const double q[4]) {
     const double w = q[0], x = q[1], y = q[2], z = q[3];
@@ -42,7 +26,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s raw7.log\n", argv[0]);
         return 2;
     }
-    FILE *fp = fopen(argv[1], "r");
+    FILE *fp = fopen(argv[1], "rb");
     if (!fp) {
         perror("open");
         return 2;
@@ -56,24 +40,32 @@ int main(int argc, char **argv) {
     lume3dof_hid_decoder_init(&decoder);
     lume3dof_pose pose = {0};
     lume3dof_hid_sample sample;
-    unsigned long long recv_ns = 0;
-    char hex[256];
+    uint64_t recv_ns = 0;
+    int io_error = 0, gaps = 0;
     int lines = 0, decoded = 0, accepted = 0;
     int have_lock_yaw = 0;
     double lock_yaw = 0.0, final_yaw_offset = 0.0, max_yaw_offset = 0.0;
 
-    while (fscanf(fp, "%llu %255s", &recv_ns, hex) == 2) {
-        unsigned char frame[LUME3DOF_HID_AGM_UNCAL_PACKET];
-        if (!parse_hex(hex, frame, sizeof(frame))) continue;
+    for (;;) {
+        uint8_t frame[50];
+        size_t size = 0;
+        const int rc = capture_read(fp, &recv_ns, frame, &size);
+        if (rc == 0) break;
+        if (rc == -2) { io_error = 1; break; }
         ++lines;
-        if (!lume3dof_hid_decode_agm_uncal(
-                &decoder, frame, sizeof(frame), (uint64_t)recv_ns, &sample)) {
-            continue;
-        }
+        if (rc < 0 || !lume3dof_hid_decode_agm_uncal(
+                &decoder, frame, size, recv_ns, &sample)) continue;
         ++decoded;
         /* recv_ns may jitter with host scheduling; the decoded sample.time_ns uses
-         * the device hardware timestamp calibrated by the HID decoder. */
+         * the sequence counter and a calibrated nominal period. */
         if (lume3dof_update(filter, &sample.sample, &pose) == LUME3DOF_OK) {
+            if (pose.flags & LUME3DOF_GAP) {
+                ++gaps;
+                lume3dof_reset(filter);
+                have_lock_yaw = 0;
+                continue;
+            }
+            if (!(pose.flags & LUME3DOF_VALID)) continue;
             ++accepted;
             if ((pose.flags & (LUME3DOF_VALID | LUME3DOF_BIAS)) ==
                 (LUME3DOF_VALID | LUME3DOF_BIAS)) {
@@ -90,17 +82,18 @@ int main(int argc, char **argv) {
             }
         }
     }
-    fclose(fp);
+    if (fclose(fp)) io_error = 1;
 
     double bias[3] = {0.0, 0.0, 0.0};
-    const int have_bias = lume3dof_bias(filter, bias) != LUME3DOF_NOT_READY;
+    const int have_bias = lume3dof_bias(filter, bias) == LUME3DOF_OK;
     const double deg = 57.29577951308232;
     printf("frames=%d decoded=%d accepted=%d flags=0x%x bias_ready=%d\n",
            lines, decoded, accepted, pose.flags, have_bias);
-    printf("bias_deg_s=%.4f %.4f %.4f\n", bias[0] * deg, bias[1] * deg, bias[2] * deg);
+    printf("gaps=%d io_error=%d\n", gaps, io_error);
+    if (have_bias) printf("bias_deg_s=%.4f %.4f %.4f\n", bias[0] * deg, bias[1] * deg, bias[2] * deg);
     printf("sample_rate_hz=%.2f\n", lume3dof_hid_sample_rate_hz(&decoder));
-    printf("after_lock_yaw_final_deg=%.5f max_abs_deg=%.5f\n",
+    if (have_lock_yaw) printf("after_lock_yaw_final_deg=%.5f max_abs_deg=%.5f\n",
            final_yaw_offset, max_yaw_offset);
     lume3dof_destroy(filter);
-    return (decoded == lines && accepted == lines && have_bias) ? 0 : 1;
+    return (!io_error && !gaps && decoded == lines && accepted == lines && have_bias) ? 0 : 1;
 }
