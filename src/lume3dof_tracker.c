@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include "lume3dof_yaw_guard.h"
 
 static const double rad = 0.017453292519943295;
 static const double gravity = 9.80665;
@@ -39,6 +40,8 @@ struct lume3dof_tracker {
     uint8_t last_q[16];
     rest_window rest;
     presentation display;
+    int yaw_guard_enabled;
+    yaw_guard guard;
 };
 
 static int learns(const lume3dof_tracker *t) {
@@ -49,6 +52,7 @@ size_t lume3dof_tracking_size(void) { return sizeof(lume3dof_tracking); }
 
 void lume3dof_tracker_request_rest(lume3dof_tracker *t, int enabled) {
     if (!t) return;
+    yaw_guard_clear(&t->guard);
     t->requested = !!enabled;
     memset(&t->rest, 0, sizeof(t->rest));
     lume3dof_reset(t->candidate);
@@ -119,6 +123,17 @@ void lume3dof_tracker_set_hold(lume3dof_tracker *t, int enabled) {
     if (!t) return;
     t->hold = !!enabled;
     if (!enabled) t->adjusting = 0;
+    if (!enabled) yaw_guard_clear(&t->guard);
+}
+
+void lume3dof_tracker_set_yaw_guard(lume3dof_tracker *t, int enabled) {
+    if (!t || t->yaw_guard_enabled==!!enabled) return;
+    yaw_guard_clear(&t->guard);
+    t->yaw_guard_enabled=!!enabled;
+}
+
+double lume3dof_tracker_yaw_correction_dps(const lume3dof_tracker *t) {
+    return t ? t->guard.correction : 0.;
 }
 
 void lume3dof_tracker_set_stationary_trim(lume3dof_tracker *t, int enabled) {
@@ -176,6 +191,7 @@ static void center(lume3dof_tracker *t, const double q[4]) {
 }
 
 static void break_rest_evidence(lume3dof_tracker *t) {
+    yaw_guard_clear(&t->guard);
     t->adjusting = 0;
     t->display.held = 0;
     t->display.have_up = t->display.extended_wait = 0;
@@ -549,6 +565,18 @@ int lume3dof_tracker_push(lume3dof_tracker *t, const uint8_t *b, size_t n,
         }
         if (1.-dot*dot > .0025) o->yaw_rate_dps = (vertical-dot*along)/(1.-dot*dot);
     }
+    const double previous=t->display.visible[0];
     present(t,a,dt,o);
+    if (t->yaw_guard_enabled && t->mode==LUME3DOF_TRACK_RAW7 && t->trusted &&
+        t->hold && !t->requested && !t->adjusting &&
+        !(o->flags & (LUME3DOF_TRACK_HELD | LUME3DOF_TRACK_CENTERED |
+                      LUME3DOF_TRACK_REJECTED | LUME3DOF_TRACK_RESTARTED))) {
+        const double rate=yaw_guard_step(&t->guard,o,decoded.mag,wrap(o->yaw-previous),dt,host);
+        if (rate!=0.) {
+            t->display.visible[0]=o->yaw=wrap(o->yaw-rate*dt);
+            o->yaw_rate_dps-=rate;
+            o->flags |= LUME3DOF_TRACK_YAW_CORRECTED;
+        }
+    } else yaw_guard_clear(&t->guard);
     return LUME3DOF_OK;
 }

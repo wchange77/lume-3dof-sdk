@@ -446,10 +446,128 @@ static int reacquire_test(void) {
     return 0;
 }
 
+/* All generated here. No device capture, identifiers or fitted model. */
+static void yaw_sample(uint8_t b[64],unsigned i,double speed,double angle,int field) {
+    const double a=angle*.017453292519943295;
+    axis_sample(b,i,0,0,1,0,0,speed);
+    if (field) {
+        float m[3]={(float)(30*cos(a)),(float)(-30*sin(a)),40.f};
+        if (field==1) {
+            m[0]+=(i%2) ? .02f : -.02f;
+            m[2]+=(float)(.55*sin(.72*.002*i)); /* varying vertical field */
+        }
+        for (int k=0;k<3;++k) {
+            uint32_t bits;
+            memcpy(&bits,m+k,sizeof(bits)); le32(b+33+4*k,bits);
+        }
+        b[45]=lume3dof_hid_checksum8(b,45);
+    }
+}
+
+static int yaw_guard_test(void) {
+    const double speeds[]={.07,-.2,.26,.07,.07,.07,.5,.07,.07,.07,.07};
+    const double zero[3]={0};
+    for (unsigned j=0;j<sizeof(speeds)/sizeof(speeds[0]);++j) {
+        lume3dof_tracker *t=lume3dof_tracker_create(7), *plain=lume3dof_tracker_create(7);
+        CHECK(t && plain);
+        CHECK(!lume3dof_tracker_seed(t,zero,NULL,j!=8));
+        CHECK(!lume3dof_tracker_seed(plain,zero,NULL,j!=8));
+        lume3dof_tracker_set_hold(t,j!=9);
+        lume3dof_tracker_set_hold(plain,j!=9);
+        lume3dof_tracker_set_yaw_guard(t,1);
+        lume3dof_tracking v, ref;
+        uint8_t b[64];
+        unsigned corrected=0;
+        for (unsigned i=0;i<8000;++i) {
+            const double time=.002*i;
+            const double r=j==7 ? .16+.11*sin(2*time) : speeds[j];
+            /* Physical turn in a changing horizontal field, unavailable field,
+             * stale field, out-of-bounds rate, variable movement and disabled paths. */
+            yaw_sample(b,i,r,j==3 ? time*r : 0.,j==4 ? 0 : j==5 ? 2 : 1);
+            if (j==10) {
+                const double a=.1*time*.017453292519943295;
+                float y=(float)sin(a), z=(float)cos(a);
+                uint32_t bits;
+                memcpy(&bits,&y,4); le32(b+13,bits);
+                memcpy(&bits,&z,4); le32(b+17,bits);
+                b[45]=lume3dof_hid_checksum8(b,45);
+            }
+            const uint64_t host=1+UINT64_C(2000000)*i;
+            CHECK(!lume3dof_tracker_push(t,b,46,host,&v));
+            CHECK(!lume3dof_tracker_push(plain,b,46,host,&ref));
+            CHECK(!memcmp(v.wxyz,ref.wxyz,sizeof(v.wxyz)));
+            CHECK(v.pitch==ref.pitch && v.roll==ref.roll);
+            CHECK(!memcmp(v.trim_dps,ref.trim_dps,sizeof(v.trim_dps)));
+            CHECK(!memcmp(v.bias_dps,ref.bias_dps,sizeof(v.bias_dps)));
+            CHECK(!(ref.flags&LUME3DOF_TRACK_YAW_CORRECTED));
+            const double applied=lume3dof_tracker_yaw_correction_dps(t);
+            if (v.flags & LUME3DOF_TRACK_YAW_CORRECTED) {
+                ++corrected;
+                CHECK(j<3 && time>=5.999 && fabs(applied-r)<.00001);
+                CHECK(fabs(v.yaw_rate_dps)<.00001 && !(v.flags&LUME3DOF_TRACK_HELD));
+            } else CHECK(applied==0.);
+        }
+        if (j<3) {
+            CHECK(corrected>4900 && fabs(v.yaw-6.*speeds[j])<.01);
+            const double last=v.yaw;
+            yaw_sample(b,8000,20.,0.,1);
+            CHECK(!lume3dof_tracker_push(t,b,46,UINT64_C(16000000001),&v));
+            CHECK(!(v.flags&LUME3DOF_TRACK_YAW_CORRECTED) && fabs(v.yaw-last-.04)<.0001);
+            CHECK(lume3dof_tracker_yaw_correction_dps(t)==0.);
+        } else CHECK(!corrected && fabs(v.yaw-ref.yaw)<1e-9);
+        lume3dof_tracker_destroy(t); lume3dof_tracker_destroy(plain);
+    }
+    puts("PASS uniform yaw, preserved physical pose, signed correction, field veto and immediate release");
+    return 0;
+}
+
+static int yaw_interruption_test(void) {
+    double zero[3]={0};
+    for (int j=0;j<8;++j) {
+        lume3dof_tracker *t=lume3dof_tracker_create(7);
+        CHECK(t && !lume3dof_tracker_seed(t,zero,NULL,1));
+        lume3dof_tracker_set_hold(t,1);
+        lume3dof_tracker_set_yaw_guard(t,1);
+        uint8_t b[64];
+        lume3dof_tracking v;
+        uint64_t host=1;
+        lume3dof_tracker_request_center(t);
+        for (unsigned i=0;i<7100;++i,host+=2000000) {
+            yaw_sample(b,i,.12,0.,1);
+            if (i==3500) {
+                CHECK(v.flags & LUME3DOF_TRACK_YAW_CORRECTED);
+                if (j==0) b[45]^=1;
+                if (j==1) host+=60000000;
+                if (j==2) continue;
+                if (j==3) lume3dof_tracker_request_center(t);
+                if (j==4) lume3dof_tracker_request_rest(t,1);
+                if (j==5) lume3dof_tracker_set_yaw_guard(t,0);
+                if (j==6) lume3dof_tracker_set_hold(t,0);
+                if (j==7) lume3dof_tracker_restart(t);
+            }
+            if (i==3501) {
+                if (j==4) lume3dof_tracker_request_rest(t,0);
+                if (j==5) lume3dof_tracker_set_yaw_guard(t,1);
+                if (j==6) lume3dof_tracker_set_hold(t,1);
+            }
+            int rc=lume3dof_tracker_push(t,b,46,host,&v);
+            CHECK((rc!=0)==(j==0 && i==3500));
+            if (i>=3500 && i<6450) {
+                CHECK(!(v.flags&LUME3DOF_TRACK_YAW_CORRECTED));
+                CHECK(lume3dof_tracker_yaw_correction_dps(t)==0.);
+            }
+        }
+        CHECK(v.flags&LUME3DOF_TRACK_YAW_CORRECTED);
+        lume3dof_tracker_destroy(t);
+    }
+    puts("PASS yaw evidence isolation across corrupt, missing, reset, center, calibration and disabled paths");
+    return 0;
+}
+
 int main(void) {
     lume3dof *f = lume3dof_create();
     if (!f) return 1;
-    const int failed = stream_test() || timing_test() || quaternion_test() || combined_axes_test() || mount_test() || gate_test(f) || reacquire_test() || tracking_test() || trim_test() || accel_basis_test();
+    const int failed = stream_test() || timing_test() || quaternion_test() || combined_axes_test() || mount_test() || gate_test(f) || reacquire_test() || tracking_test() || trim_test() || accel_basis_test() || yaw_guard_test() || yaw_interruption_test();
     lume3dof_destroy(f);
     return failed;
 }

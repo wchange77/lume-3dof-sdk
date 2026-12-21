@@ -26,7 +26,8 @@ enum {
     LUME3DOF_TRACK_PENDING = 512u,
     LUME3DOF_TRACK_ADJUSTING = 1024u,
     LUME3DOF_TRACK_SETTLING = 2048u,
-    LUME3DOF_TRACK_CENTERED = 4096u  /* new display reference on this frame */
+    LUME3DOF_TRACK_CENTERED = 4096u, /* new display reference on this frame */
+    LUME3DOF_TRACK_YAW_CORRECTED = 8192u /* uniform yaw rate removed from view only */
 };
 typedef struct {
     uint64_t time_ns;
@@ -66,6 +67,14 @@ LUME3DOF_API void lume3dof_tracker_set_hold(lume3dof_tracker *t, int enabled);
  * induced changes. The adjustment freezes on motion, corruption or gaps.
  * Never save this adjustment as calibration. Not an absolute heading source. */
 LUME3DOF_API void lume3dof_tracker_set_stationary_trim(lume3dof_tracker *t, int enabled);
+/* Off by default. For a trusted RAW7 stream with display hold enabled,
+ * suppress a sustained, approximately linear yaw trend after 6 s of evidence.
+ * A real uniform turn can be indistinguishable. Disable for precision input.
+ * Does not change the quaternion, pitch, roll, gyro bias, trim or persistence.
+ * The getter reports the signed deg/s removed from the most recent display
+ * update. Read it on the same thread, only after a successful push. */
+LUME3DOF_API void lume3dof_tracker_set_yaw_guard(lume3dof_tracker *t, int enabled);
+LUME3DOF_API double lume3dof_tracker_yaw_correction_dps(const lume3dof_tracker *t);
 /* Monotonic host ns. Use pose data only on OK. A rejected frame never advances
  * pose freshness. Discard the last pose after 50 ms of silence. The first
  * packet after a gap restarts orientation, preserves bias, and requires a

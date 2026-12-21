@@ -70,7 +70,7 @@ typedef struct {
 
 typedef struct {
     lume3dof_sample sample; /* ENU (+X right, +Y forward, +Z up), rad/s and m/s^2. */
-    double mag[3];          /* Finite magnetometer payload, diagnostics only. */
+    double mag[3];          /* Diagnostics and optional motion veto, never magnetic heading. */
     uint32_t raw_timestamp;
     uint16_t raw_counter;
 } lume3dof_hid_sample;

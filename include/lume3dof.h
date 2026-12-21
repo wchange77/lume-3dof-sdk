@@ -24,7 +24,7 @@ typedef struct lume3dof lume3dof;
 
 /* Strictly greater than this interval is a discontinuity. */
 #define LUME3DOF_MAX_INTERVAL_NS UINT64_C(50000000)
-#define LUME3DOF_VERSION "0.3.0"
+#define LUME3DOF_VERSION "0.4.0"
 
 enum {
     LUME3DOF_OK = 0,
