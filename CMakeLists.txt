@@ -43,6 +43,15 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME lume3dof.contract COMMAND lume3dof_contract)
 
+  # Optional screen-space example. Keep it independent of the IMU library ABI.
+  add_executable(lume3dof_view_test tests/viewport_contract.c extras/viewport/lumi_view.c)
+  target_include_directories(lume3dof_view_test PRIVATE extras/viewport)
+  if(NOT MSVC)
+    target_compile_options(lume3dof_view_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(lume3dof_view_test PRIVATE m)
+  endif()
+  add_test(NAME lume3dof.viewport COMMAND lume3dof_view_test)
+
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
     add_test(NAME lume3dof.offline_helper COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/helper_test.py")
@@ -78,5 +87,7 @@ if(LUME3DOF_BUILD_EXAMPLES)
 endif()
 
 install(FILES LICENSE README.md DESTINATION share/lume3dof)
+install(FILES extras/viewport/lumi_view.h extras/viewport/lumi_view.c extras/viewport/README.md
+        DESTINATION share/lume3dof/extras/viewport)
 install(TARGETS lume3dof LIBRARY DESTINATION lib RUNTIME DESTINATION bin ARCHIVE DESTINATION lib)
 install(FILES include/lume3dof.h include/lume3dof_hid.h include/lume3dof_wear.h include/lume3dof_tracker.h DESTINATION include)
