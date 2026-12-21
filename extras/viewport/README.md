@@ -9,6 +9,9 @@
 | [lumi_view.h](lumi_view.h) | 定义画面位置和调用接口。 |
 | [lumi_view.c](lumi_view.c) | 把转头角度换成屏幕上的位置。 |
 | [接入示例](integration.md) | 演示怎样在每次刷新时更新画面。 |
+| [回中接口](lumi_center.h) | 从两侧回到主屏附近时辅助对齐。 |
+| [回中实现](lumi_center.c) | 保留边缘反转，持续移动时不吸附。 |
+| [使用方法](center.md) | 只对最后显示的位置做小幅修正。 |
 | [固件稳画](lumi_pose_view.h) | 只处理 R3 姿态，保留原始读数。 |
 | [三轴处理](lumi_pose_view.c) | 减轻慢滑，起步不补跳，边缘能转回。 |
 | [接入方法](pose.md) | 先按时间取姿态，再移动画面。 |

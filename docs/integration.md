@@ -2,6 +2,10 @@
 
 [返回首页](../README.md) · [实时跟踪](tracker.md) · [固件资料](../firmware/README.md)
 
+## 0.6.0 可选回中
+
+使用视窗静态库时可在最终位置上启用[主屏轻吸附](../extras/viewport/center.md)。默认关闭，传感器和跟踪器 ABI 不变。[整数报文示例](../examples/5251_fixed_view/README.md) 只供离线核对，不主动切换设备模式。
+
 ## 0.5.0 接入说明
 
 静态库 `lume3dof_view` 提供可选的[固件姿态稳定接口](../extras/viewport/pose.md)。已有核心接口仍使用 ABI 1。

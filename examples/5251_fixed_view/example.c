@@ -30,18 +30,27 @@ static double read_axes(const uint8_t *p, double v[3]) {
     return sqrt(x*x + y*y + z*z);
 }
 
-/* Call only for a verified 5251 with the exact, independently read firmware.
+/* Profiles must be paired with a verified device identity by the caller.
+ * Never guess a mode from zero padding or by trying both checksums. */
+static size_t wire_length(const char *firmware) {
+    if (!firmware) return 0;
+    if (strcmp(firmware, "1.06.512") == 0) return 45;
+    if (strcmp(firmware, "1.05.801") == 0 || strcmp(firmware, "1.05.731") == 0) return 46;
+    return 0;
+}
+
+/* Call only with the exact, independently read firmware.
  * Use a new decoder per device/session. coarse_dps is a validated still-window
  * mean in the transformed frame. Residual bias is left for fusion. */
 static int decode_5251(lume3dof_hid_decoder *decoder, const char *firmware,
                        const uint8_t *p, size_t n, uint64_t ns,
                        const double coarse_dps[3], lume3dof_hid_sample *sample) {
-    if (!firmware || !p || !decoder || !sample || ns == 0) return 0;
-    if (strcmp(firmware, "1.05.801") == 0)
-        return n == 46 && lume3dof_hid_decode_agm_uncal(decoder, p, n, ns, sample);
+    const size_t wire = wire_length(firmware);
+    if (!wire || n != wire || !p || !decoder || !sample || ns == 0) return 0;
+    if (wire == 46) return lume3dof_hid_decode_agm_uncal(decoder, p, n, ns, sample);
 
-    if (strcmp(firmware, "1.06.512") != 0 || n != 45 || p[0] != 7 || p[11] != 7 ||
-        p[44] != lume3dof_hid_checksum8(p, 44) || !coarse_dps) return 0;
+    if (p[0] != 7 || p[11] != 7 || p[44] != lume3dof_hid_checksum8(p, 44) ||
+        !coarse_dps) return 0;
     const double bias = hypot(hypot(coarse_dps[0], coarse_dps[1]), coarse_dps[2]);
     if (!isfinite(bias) || bias > 7.0) return 0;
     double a[3], g[3];
@@ -59,36 +68,15 @@ static int decode_5251(lume3dof_hid_decoder *decoder, const char *firmware,
     return lume3dof_hid_decode_agm_uncal(decoder, r7, sizeof r7, ns, sample);
 }
 
-/* Fixed horizontal reference, independent of the SDK's bounded viewport.
- * Positive yaw means turning left. x is the left edge of the visible screen. */
-typedef struct { double home, anchor; int x; } view;
-
-static double wrap(double deg) {
-    const double r = fmod(deg + 180.0, 360.0);
-    return (r < 0 ? r + 360.0 : r) - 180.0;
-}
-
-/* Initialize once at a deliberate center, then pass fresh display yaw in
- * [-180,180] and fixed layout parameters. Skip invalid frames. */
-static int step(view *v, double yaw, int center, int travel, double gain, double width) {
-    if (!isfinite(yaw) || fabs(yaw) > 180 || !isfinite(gain) || gain <= 0 ||
-        !isfinite(width) || width <= 0 || width > 1 || center < 0 || center > travel)
-        return v->x;
-    const double angle = wrap(yaw - v->home);
-    const double delta = wrap(yaw - v->anchor);
-    if (fabs(delta) > width) v->anchor = wrap(yaw - copysign(width, delta));
-
-    /* Inside one width, both approaches end on the same center pixel.
-     * Between one and three widths, blend back to the stabilized position. */
-    const double w = fmax(0.001, width);
-    const double mix = fmin(1.0, fmax(0.0, (fabs(angle) - w) / (2 * w)));
-    double offset = wrap(v->anchor - v->home);
-    if (fabs(angle) > 179 && angle * offset < 0) offset = angle;
-    const double x = fmin(travel, fmax(0, center - offset * mix * gain));
-    if (mix == 0) v->anchor = v->home;
-    if (mix == 0 || x == 0 || x == travel || fabs(x - v->x) >= 1.0)
-        v->x = (int)round(x);
-    return v->x;
+/* capacity is the verified HID InputReportByteLength, never the size
+ * of an arbitrary caller allocation. For logs use decode_5251 directly. */
+static int decode_windows_5251(lume3dof_hid_decoder *decoder, const char *firmware,
+                               const uint8_t *p, size_t n, size_t capacity, uint64_t ns,
+                               const double coarse_dps[3], lume3dof_hid_sample *sample) {
+    const size_t wire = wire_length(firmware);
+    if (!wire || (capacity != wire && capacity != 50 && capacity != 64) ||
+        (n != wire && n != capacity)) return 0;
+    return decode_5251(decoder, firmware, p, wire, ns, coarse_dps, sample);
 }
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "Failed at line %d\n", __LINE__); return 1; } } while (0)
@@ -148,23 +136,38 @@ int main(void) {
     b[1]++;
     CHECK(!decode_5251(&dec, "1.05.801", b, 46, t + 2000000, NULL, &out));
 
-    for (int side = -1; side <= 1; side += 2) {
-        const double home = 179 * side;
-        view v = {home, home, 1600};
-        CHECK(step(&v, wrap(home + side * 60), 1600, 3200, 40, 0.5) == 1600 - side * 1600);
-        CHECK(step(&v, wrap(home + side * 10), 1600, 3200, 40, 0.5) == 1600 - side * 420);
-        CHECK(step(&v, wrap(home + side), 1600, 3200, 40, 0.5) == 1600 - side * 30);
-        CHECK(step(&v, wrap(home + side * 0.5), 1600, 3200, 40, 0.5) == 1600);
-        CHECK(v.anchor == home && v.home == home);
-        CHECK(step(&v, NAN, 1600, 3200, 40, 0.5) == 1600);
-        CHECK(step(&v, home, 1600, 3200, 40, 0.5) == 1600);
+    /* Keep both known floating profiles. Do not switch PGlass2P to raw. */
+    lume3dof_hid_decoder_init(&dec);
+    b[45] = lume3dof_hid_checksum8(b, 45);
+    CHECK(decode_5251(&dec, "1.05.731", b, 46, t, NULL, &out));
+    CHECK(!decode_5251(&dec, "1.06.514", a, 45, t, bias, &out));
+    CHECK(!decode_5251(&dec, "1.06.514", b, 46, t, bias, &out));
 
-        /* Endpoint of the response slider can round just below 0.1. */
-        const double width = 1.0 + (0.1 - 1.0) * 1.0;
-        CHECK(step(&v, wrap(home + side * 10), 1600, 3200, 40, width) == 1600 - side * 396);
-        CHECK(step(&v, wrap(home + side * 0.05), 1600, 3200, 40, width) == 1600);
-        CHECK(v.anchor == home);
+    /* Only a trusted Windows HID read provides the buffer capacity.
+     * The tail may contain padding unrelated to the transmitted sample. */
+    for (size_t cap = 50; cap <= 64; cap += 14) {
+        uint8_t padded[64];
+        memset(padded, 0xAA, sizeof padded);
+        put_le32(a + 22, (uint32_t)-32768);
+        a[44] = lume3dof_hid_checksum8(a, 44);
+        memcpy(padded, a, 45);
+        lume3dof_hid_decoder_init(&dec);
+        CHECK(!decode_windows_5251(&dec, "1.06.512", padded, cap-1, cap, t, bias, &out));
+        CHECK(!decode_windows_5251(&dec, "1.06.512", padded, 46, cap, t, bias, &out));
+        CHECK(!decode_windows_5251(&dec, "1.06.514", padded, cap, cap, t, bias, &out));
+        CHECK(decode_windows_5251(&dec, "1.06.512", padded, cap, cap, t, bias, &out));
+        CHECK(fabs(out.sample.gyro[0] - 1.5 * rad) < 1e-7);
+        padded[44] ^= 1;
+        lume3dof_hid_decoder_init(&dec);
+        CHECK(!decode_windows_5251(&dec, "1.06.512", padded, cap, cap, t, bias, &out));
+        memcpy(padded, b, 46);
+        CHECK(decode_windows_5251(&dec, "1.05.731", padded, cap, cap, t, NULL, &out));
+        CHECK(fabs(out.sample.gyro[2] + 10 * rad) < 1e-7);
+        lume3dof_hid_decoder_init(&dec);
+        CHECK(!decode_windows_5251(&dec, "1.05.801", padded, 45, cap, t, NULL, &out));
+        CHECK(!decode_windows_5251(&dec, "1.05.801", padded, cap, 48, t, NULL, &out));
+        CHECK(decode_windows_5251(&dec, "1.05.801", padded, cap, cap, t, NULL, &out));
     }
-    puts("PASS: 45/46-byte Report 7 and fixed-center viewport (synthetic)");
+    puts("PASS: experimental Report 7 conversion and transport boundaries (synthetic)");
     return 0;
 }
