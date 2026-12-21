@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#define LUME3DOF_BUILD
 #include "lume3dof_tracker.h"
 #include "lume3dof_wear.h"
 #include <math.h>

@@ -5,10 +5,10 @@
 #include <stdint.h>
 
 #if defined(_WIN32)
-# if defined(LUME3DOF_BUILD)
-#  define LUME3DOF_API __declspec(dllexport)
-# elif defined(LUME3DOF_STATIC)
+# if defined(LUME3DOF_STATIC)
 #  define LUME3DOF_API
+# elif defined(LUME3DOF_BUILD)
+#  define LUME3DOF_API __declspec(dllexport)
 # else
 #  define LUME3DOF_API __declspec(dllimport)
 # endif
@@ -24,7 +24,7 @@ typedef struct lume3dof lume3dof;
 
 /* Strictly greater than this interval is a discontinuity. */
 #define LUME3DOF_MAX_INTERVAL_NS UINT64_C(50000000)
-#define LUME3DOF_VERSION "0.4.0"
+#define LUME3DOF_VERSION "0.5.0"
 
 enum {
     LUME3DOF_OK = 0,

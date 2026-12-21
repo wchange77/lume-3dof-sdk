@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(lume3dof VERSION 0.4.0 LANGUAGES C)
+project(lume3dof VERSION 0.5.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -25,6 +25,16 @@ if(NOT MSVC)
   target_link_libraries(lume3dof PRIVATE m)
 endif()
 
+# Optional screen-space policies stay separate from the raw tracker ABI.
+add_library(lume3dof_view STATIC extras/viewport/lumi_view.c extras/viewport/lumi_pose_view.c)
+target_include_directories(lume3dof_view PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/extras/viewport>
+  $<INSTALL_INTERFACE:include>)
+if(NOT MSVC)
+  target_compile_options(lume3dof_view PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  target_link_libraries(lume3dof_view PUBLIC m)
+endif()
+
 include(CTest)
 if(BUILD_TESTING)
   add_executable(lume3dof_selftest tests/main.c tests/selftest.c)
@@ -44,11 +54,14 @@ if(BUILD_TESTING)
   add_test(NAME lume3dof.contract COMMAND lume3dof_contract)
 
   # Optional screen-space example. Keep it independent of the IMU library ABI.
-  add_executable(lume3dof_view_test tests/viewport_contract.c extras/viewport/lumi_view.c)
-  target_include_directories(lume3dof_view_test PRIVATE extras/viewport)
+  add_executable(lume3dof_view_test tests/viewport_contract.c)
+  target_link_libraries(lume3dof_view_test PRIVATE lume3dof_view)
+  add_executable(lume3dof_pose_test tests/pose_view_contract.c)
+  target_link_libraries(lume3dof_pose_test PRIVATE lume3dof_view lume3dof)
+  add_test(NAME lume3dof.pose_view COMMAND lume3dof_pose_test)
   if(NOT MSVC)
     target_compile_options(lume3dof_view_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
-    target_link_libraries(lume3dof_view_test PRIVATE m)
+    target_compile_options(lume3dof_pose_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
   add_test(NAME lume3dof.viewport COMMAND lume3dof_view_test)
 
@@ -87,7 +100,10 @@ if(LUME3DOF_BUILD_EXAMPLES)
 endif()
 
 install(FILES LICENSE README.md DESTINATION share/lume3dof)
-install(FILES extras/viewport/lumi_view.h extras/viewport/lumi_view.c extras/viewport/README.md extras/viewport/integration.md
+install(TARGETS lume3dof_view ARCHIVE DESTINATION lib)
+install(FILES extras/viewport/lumi_view.h extras/viewport/lumi_pose_view.h DESTINATION include)
+install(FILES extras/viewport/lumi_view.h extras/viewport/lumi_view.c
+        extras/viewport/lumi_pose_view.h extras/viewport/lumi_pose_view.c extras/viewport/pose.md extras/viewport/README.md extras/viewport/integration.md
         DESTINATION share/lume3dof/extras/viewport)
 install(TARGETS lume3dof LIBRARY DESTINATION lib RUNTIME DESTINATION bin ARCHIVE DESTINATION lib)
 install(FILES include/lume3dof.h include/lume3dof_hid.h include/lume3dof_wear.h include/lume3dof_tracker.h DESTINATION include)

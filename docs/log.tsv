@@ -7,3 +7,4 @@
 2026-12-21 14:43	Windows·Codex	显示与协议	新增可选视窗及温度标度说明	回转行程在屏幕外累计，微动可中断匀速观测	reports/0.4.0.md	Windows 三种构建各通过 6 项，物理姿态接口不变
 2026-12-21 14:54	Windows·Codex	SDK 0.4.0	精简首页并归档接入细节	提供短句历程和可执行的构建入口	README.md、docs/integration.md	逐条核验历史、链接与 Windows 构建
 2026-12-21 15:32	Windows·Codex	SDK 0.4.0	精简三份 README，分开入门与接入细节	降低首次阅读成本，保留固件和视窗示例	README.md、firmware/guide.md、extras/viewport/integration.md	Windows 按首页构建 6 项全过，安装目录可见接入示例
+2026-12-21 18:53	Windows·Codex	SDK 0.5.0	分开固件姿态和视窗，停止补发静止位移	持续慢滑、起步跳动和边缘反转受阻	reports/0.5.0.md	Windows 三种构建各通过 7 项，双架构对照一致
