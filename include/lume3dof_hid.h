@@ -175,6 +175,15 @@ LUME3DOF_API double lume3dof_hid_tick_rate_hz(const lume3dof_hid_decoder *dec);
 /* Current nominal sample rate estimate; valid for both Report 2 and Report 7. */
 LUME3DOF_API double lume3dof_hid_sample_rate_hz(const lume3dof_hid_decoder *dec);
 
+/* For a single ReadFile result from a verified Windows IMU collection.
+ * Some drivers return the descriptor's maximum length with nonzero bytes
+ * after a shorter logical report. Check the expected ID, physical length and
+ * checksum before trimming. Never use on captures from an unknown transport,
+ * concatenated data, or with an unverified report type. Zero means rejected.
+ * Always pass the resulting prefix to the corresponding normal decoder. */
+LUME3DOF_API size_t lume3dof_hid_windows_payload_length(
+    const uint8_t *packet, size_t bytes_read, size_t input_report_length, uint8_t expected_id);
+
 /* Firmware pose (Report 3), big-endian Q30 wxyz, normalized after checking
  * squared norm and checksum. No raw-bias or absolute-heading guarantee.
  * This report has no confirmed sample counter. Supply monotonic host time,

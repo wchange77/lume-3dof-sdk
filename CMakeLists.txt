@@ -9,9 +9,9 @@ option(LUME3DOF_BUILD_SHARED "Build shared library" ON)
 option(LUME3DOF_BUILD_EXAMPLES "Build C99 examples" ON)
 
 if(LUME3DOF_BUILD_SHARED)
-  add_library(lume3dof SHARED src/lume3dof.c src/lume3dof_hid.c src/lume3dof_wear.c)
+  add_library(lume3dof SHARED src/lume3dof.c src/lume3dof_hid.c src/lume3dof_wear.c src/lume3dof_tracker.c)
 else()
-  add_library(lume3dof STATIC src/lume3dof.c src/lume3dof_hid.c src/lume3dof_wear.c)
+  add_library(lume3dof STATIC src/lume3dof.c src/lume3dof_hid.c src/lume3dof_wear.c src/lume3dof_tracker.c)
   target_compile_definitions(lume3dof PUBLIC LUME3DOF_STATIC)
 endif()
 
@@ -79,4 +79,4 @@ endif()
 
 install(FILES LICENSE README.md DESTINATION share/lume3dof)
 install(TARGETS lume3dof LIBRARY DESTINATION lib RUNTIME DESTINATION bin ARCHIVE DESTINATION lib)
-install(FILES include/lume3dof.h include/lume3dof_hid.h include/lume3dof_wear.h DESTINATION include)
+install(FILES include/lume3dof.h include/lume3dof_hid.h include/lume3dof_wear.h include/lume3dof_tracker.h DESTINATION include)

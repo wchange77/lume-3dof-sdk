@@ -275,6 +275,17 @@ static int packet_size_ok(const uint8_t *p, size_t n, size_t expected) {
     return 1;
 }
 
+size_t lume3dof_hid_windows_payload_length(
+    const uint8_t *p, size_t n, size_t capacity, uint8_t expected_id) {
+    const size_t wire = expected_id == 7 ? 46 : expected_id == 2 ? 50 :
+                        expected_id == 3 ? 26 : 0;
+    if (!wire || !p || !n || p[0] != expected_id || n < wire || n > capacity ||
+        (capacity != 50 && capacity != 64 && capacity != wire) ||
+        (n != wire && n != capacity) ||
+        lume3dof_hid_checksum8(p,wire-1) != p[wire-1]) return 0;
+    return wire;
+}
+
 int lume3dof_hid_decode_quaternion(
     const uint8_t *packet, size_t len, uint64_t recv_ns, lume3dof_pose *out) {
     if (!packet || !out || !packet_size_ok(packet, len, LUME3DOF_HID_QUATERNION_PACKET) ||

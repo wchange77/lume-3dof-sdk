@@ -2,6 +2,7 @@
 #include "lume3dof.h"
 #include "lume3dof_hid.h"
 #include "lume3dof_wear.h"
+#include "lume3dof_tracker.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,6 +36,13 @@ static int stream_test(void) {
     p[45] ^= 1;
     p[46] = 1;
     CHECK(!lume3dof_hid_decode_agm_uncal(&d, p, 50, 1, &v));
+    CHECK(lume3dof_hid_windows_payload_length(p,50,50,7)==46);
+    CHECK(!lume3dof_hid_windows_payload_length(p,50,64,7));
+    CHECK(!lume3dof_hid_windows_payload_length(p,49,50,7));
+    CHECK(!lume3dof_hid_windows_payload_length(p,50,50,3));
+    p[45] ^= 1;
+    CHECK(!lume3dof_hid_windows_payload_length(p,50,50,7));
+    p[45] ^= 1;
     p[46] = 0;
     CHECK(!lume3dof_hid_decode_agm_uncal(&d, p, 47, 1, &v));
     CHECK(lume3dof_hid_decode_agm_uncal(&d, p, 50, 1, &v));
@@ -164,10 +172,158 @@ static int gate_test(lume3dof *f) {
     return 0;
 }
 
+static void turn(uint8_t b[64], unsigned i, float z) {
+    uint32_t word;
+    sample(b,7,i,0,1);
+    memcpy(&word,&z,sizeof(word));
+    le32(b+29,word);
+    b[45] = lume3dof_hid_checksum8(b,45);
+}
+
+static int tracking_test(void) {
+    CHECK(!lume3dof_tracker_create(-1));
+    CHECK(lume3dof_tracking_size()==sizeof(lume3dof_tracking));
+    lume3dof_tracker *t = lume3dof_tracker_create(7);
+    CHECK(t);
+    double bias[3] = {.0,.0,NAN};
+    CHECK(lume3dof_tracker_seed(t,bias,NULL,1)==LUME3DOF_BAD_INPUT);
+    bias[2] = .1;
+    CHECK(!lume3dof_tracker_seed(t,bias,NULL,0));
+    CHECK(lume3dof_tracker_seed(t,bias,NULL,1)==LUME3DOF_BAD_INPUT);
+    lume3dof_tracking v;
+    uint8_t b[64];
+    uint64_t h=1;
+    unsigned i=0, learned=0;
+    lume3dof_tracker_set_hold(t,1);
+    lume3dof_tracker_request_rest(t,1);
+    for (; i<2000; ++i, h+=2000000) {
+        turn(b,i,.23f);
+        CHECK(!lume3dof_tracker_push(t,b,50,h,&v));
+        if (v.flags & LUME3DOF_TRACK_LEARNED) learned++;
+        if (i<1500) CHECK(fabs(v.bias_dps[2]-.1)<1e-6 && !(v.flags & LUME3DOF_TRACK_TRUSTED));
+    }
+    CHECK(learned==1 && fabs(v.bias_dps[2]-.23)<1e-6 && (v.flags & LUME3DOF_TRACK_HELD));
+    const double fixed = v.yaw;
+    for (;i<12000;++i,h+=2000000) {
+        turn(b,i, .23f+.001f*(i-2000)/500.f);
+        CHECK(!lume3dof_tracker_push(t,b,46,h,&v));
+    }
+    CHECK(fabs(v.yaw-fixed)<1e-6 && fabs(v.wxyz[3])>.001);
+    for (;i<16000;++i,h+=2000000) {
+        turn(b,i,.30f);
+        CHECK(!lume3dof_tracker_push(t,b,46,h,&v));
+    }
+    /* A deliberate slow turn must release the hold without jumping by the
+     * accumulated drift. Locked biases are never rewritten through this path. */
+    CHECK(v.yaw-fixed>.48 && v.yaw-fixed<.57 && fabs(v.bias_dps[2]-.23)<1e-6);
+    lume3dof_tracker_request_rest(t,1);
+    turn(b,i++,3.f);
+    CHECK(!lume3dof_tracker_push(t,b,46,h+=2000000,&v));
+    turn(b,i++,7.f);
+    CHECK(!lume3dof_tracker_push(t,b,46,h+=2000000,&v));
+    CHECK((v.flags & LUME3DOF_TRACK_REJECTED) && fabs(v.bias_dps[2]-.23)<1e-6);
+    lume3dof_tracker_request_rest(t,1);
+    b[45]^=1;
+    CHECK(lume3dof_tracker_push(t,b,46,h,&v)==LUME3DOF_BAD_INPUT);
+    CHECK(v.flags & LUME3DOF_TRACK_REJECTED);
+    b[45]^=1;
+    CHECK(lume3dof_tracker_push(t,b,46,h,&v)==LUME3DOF_BAD_INPUT);
+    CHECK(v.flags & LUME3DOF_TRACK_DUPLICATE);
+    turn(b,i++,.23f);
+    CHECK(!lume3dof_tracker_push(t,b,46,h+=50000000,&v));
+    CHECK(!(v.flags & LUME3DOF_TRACK_RESTARTED));
+    turn(b,i++,.23f);
+    CHECK(!lume3dof_tracker_push(t,b,46,h+=50000001,&v));
+    CHECK((v.flags & LUME3DOF_TRACK_RESTARTED) && (v.flags & LUME3DOF_TRACK_TRUSTED));
+    CHECK(!v.time_ns && fabs(v.bias_dps[2]-.23)<1e-6);
+    lume3dof_tracker_destroy(t);
+    t=lume3dof_tracker_create(3);
+    CHECK(t && lume3dof_tracker_seed(t,bias,NULL,1)==LUME3DOF_BAD_INPUT);
+    memset(b,0,sizeof(b)); b[0]=3; b[4]=64; b[25]=67;
+    for (int j=0;j<150;++j) {
+        int r=lume3dof_tracker_push(t,b,50,h+=2000000,&v);
+        if (j<=50) CHECK(!r);
+        else CHECK(r==LUME3DOF_BAD_TIME && (v.flags & LUME3DOF_TRACK_STALE));
+    }
+    b[19]++; b[25]++;
+    CHECK(!lume3dof_tracker_push(t,b,50,h+=2000000,&v) && (v.flags & LUME3DOF_TRACK_RESTARTED));
+    lume3dof_tracker_destroy(t);
+    t=lume3dof_tracker_create(2);
+    CHECK(t && lume3dof_tracker_seed(t,bias,NULL,1)==LUME3DOF_BAD_INPUT);
+    for (i=0;i<6;i++) {
+        sample(b,2,i,2000*i,1);
+        int r=lume3dof_tracker_push(t,b,50,h+=2000000,&v);
+        CHECK(i<2 ? r==LUME3DOF_NOT_READY : r==0);
+    }
+    turn(b,2,.3f);
+    CHECK(lume3dof_tracker_push(t,b,46,h,&v)==LUME3DOF_BAD_INPUT);
+    lume3dof_tracker_destroy(t);
+    puts("PASS explicit rest transaction, visible hold, slow release, gap and stale handling");
+    return 0;
+}
+
+static int trim_test(void) {
+    lume3dof_tracker *t = lume3dof_tracker_create(7);
+    CHECK(t);
+    lume3dof_tracker_set_hold(t,1);
+    lume3dof_tracker_set_stationary_trim(t,1);
+    lume3dof_tracker_request_rest(t,1);
+    uint8_t b[64];
+    lume3dof_tracking v;
+    uint64_t h=1;
+    unsigned i=0;
+    for (;i<40000;++i,h+=2000000) {
+        float z = i<2000 ? .20f : .20f + (float)(i-2000) * .000002f;
+        turn(b,i,z);
+        CHECK(!lume3dof_tracker_push(t,b,46,h,&v));
+    }
+    CHECK((v.flags & LUME3DOF_TRACK_ADJUSTING) && (v.flags & LUME3DOF_TRACK_HELD));
+    CHECK(fabs(v.bias_dps[2]-.2)<1e-6 && v.trim_dps[2]>.07 && v.trim_dps[2]<.08);
+    CHECK(fabs(v.wxyz[3]) < .001);
+    for (;i<45000;++i,h+=2000000) {
+        turn(b,i,.326f);
+        CHECK(!lume3dof_tracker_push(t,b,46,h,&v));
+    }
+    CHECK(!(v.flags & LUME3DOF_TRACK_ADJUSTING) && !(v.flags & LUME3DOF_TRACK_HELD));
+    CHECK(v.yaw>.46 && v.yaw<.53 && v.trim_dps[2]<.08);
+    const double frozen=v.trim_dps[2];
+    for (;i<60000;++i,h+=2000000) {
+        turn(b,i,.28f);
+        CHECK(!lume3dof_tracker_push(t,b,46,h,&v));
+        CHECK(v.trim_dps[2] == frozen);
+    }
+    lume3dof_tracker_restart(t);
+    turn(b,i,.2f);
+    CHECK(!lume3dof_tracker_push(t,b,46,h,&v) && !v.trim_dps[2]);
+    CHECK((v.flags & LUME3DOF_TRACK_TRUSTED) && !(v.flags & LUME3DOF_TRACK_ADJUSTING));
+    lume3dof_tracker_destroy(t);
+    puts("PASS opt-in session trim freezes on slow deliberate yaw and resets on interruption");
+    return 0;
+}
+
+static int accel_basis_test(void) {
+    for (int mode=0;mode<=1;mode++) {
+        lume3dof_tracker *t = lume3dof_tracker_create(7);
+        const double acc[3]={0,0,.08};
+        CHECK(t && lume3dof_tracker_seed(t,NULL,acc,0)==LUME3DOF_OK);
+        lume3dof_tracking v;
+        uint8_t b[64];
+        for (unsigned i=0;i<2400;i++) {
+            sample(b,7,i,0,mode ? 1.08f : 1.f);
+            if (i==150) lume3dof_tracker_request_rest(t,1);
+            CHECK(!lume3dof_tracker_push(t,b,50,1+2000000ull*i,&v));
+        }
+        CHECK(fabs(v.accel_g[2]-1.)<1e-5 && (v.flags & LUME3DOF_TRACK_TRUSTED));
+        lume3dof_tracker_destroy(t);
+    }
+    puts("PASS firmware gravity correction chosen only when measured rest error improves");
+    return 0;
+}
+
 int main(void) {
     lume3dof *f = lume3dof_create();
     if (!f) return 1;
-    const int failed = stream_test() || timing_test() || quaternion_test() || gate_test(f);
+    const int failed = stream_test() || timing_test() || quaternion_test() || gate_test(f) || tracking_test() || trim_test() || accel_basis_test();
     lume3dof_destroy(f);
     return failed;
 }
