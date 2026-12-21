@@ -19,6 +19,8 @@ typedef struct {
     double visible[3], previous[3], origin[3], gravity[3];
     double integral[3], reference[3], fast[3];
     double duration, quiet;
+    double accel_integral[3], quiet_up[3];
+    int have_up, extended_wait;
 } presentation;
 
 struct lume3dof_tracker {
@@ -173,8 +175,15 @@ static void center(lume3dof_tracker *t, const double q[4]) {
     t->center_pending=0;
 }
 
-static void reject(lume3dof_tracker *t, lume3dof_tracking *o) {
+static void break_rest_evidence(lume3dof_tracker *t) {
     t->adjusting = 0;
+    t->display.held = 0;
+    t->display.have_up = t->display.extended_wait = 0;
+    t->display.quiet = t->display.duration = 0.;
+}
+
+static void reject(lume3dof_tracker *t, lume3dof_tracking *o) {
+    break_rest_evidence(t);
     if (!t->requested) return;
     lume3dof_tracker_request_rest(t, 0);
     o->flags |= LUME3DOF_TRACK_REJECTED;
@@ -253,6 +262,35 @@ static void assess(lume3dof_tracker *t, const lume3dof_sample *s, uint64_t host,
     lume3dof_tracker_request_rest(t,0);
 }
 
+/* Compare the mean angular rate with gravity, independently of the sensor's
+ * mounting rotation. A small constant cross-axis offset cannot be yaw, but
+ * can still be a deliberate tilt. Require a longer, stable gravity direction
+ * before allowing that exception. No change to the calibration or trim. */
+static int steady_gravity(presentation *p, const double average[3]) {
+    double g2=0., rate2=0., up[3], vertical=0., tilt2=0.;
+    for (int i=0;i<3;++i) {
+        up[i]=p->accel_integral[i]/p->duration;
+        g2+=up[i]*up[i];
+    }
+    if (!(g2>.95*.95 && g2<1.05*1.05)) return 0;
+    const double norm=sqrt(g2);
+    for (int i=0;i<3;++i) {
+        const double rate=average[i]-p->reference[i];
+        up[i]/=norm;
+        vertical+=rate*up[i];
+        rate2+=rate*rate;
+        const double delta=up[i]-p->quiet_up[i];
+        tilt2+=delta*delta;
+    }
+    if (fabs(vertical)>.032 || rate2>.10*.10) return 0;
+    if (!p->have_up) {
+        memcpy(p->quiet_up,up,sizeof(up));
+        p->have_up=1;
+    } else if (tilt2>(.050*rad)*(.050*rad)) return 0;
+    if (rate2>.032*.032) p->extended_wait=1;
+    return 1;
+}
+
 /* Display-only rest lock. A bounded reference follows slow thermal change
  * while held. It never changes gyro bias, pose, or the estimator. Incremental
  * output avoids applying accumulated idle drift as a jump on release. */
@@ -274,13 +312,14 @@ static void present(lume3dof_tracker *t, const double a[3], double dt,
         memset(p->fast,0,sizeof(p->fast));
         memset(p->reference,0,sizeof(p->reference));
         memcpy(p->gravity,o->accel_g,sizeof(p->gravity));
-        p->duration = 0.; p->quiet = 0.; p->held = enabled;
+        p->duration = 0.; p->quiet = 0.; p->held = enabled; p->have_up = p->extended_wait = 0;
     }
     p->duration += dt;
     double average[3] = {0};
     for (int i=0; i<3; ++i) {
         const double x = o->gyro_dps[i] - o->bias_dps[i];
-        if (p->duration == dt) p->integral[i] = 0.;
+        if (p->duration == dt) p->integral[i] = p->accel_integral[i] = 0.;
+        p->accel_integral[i] += o->accel_g[i] * dt;
         p->integral[i] += x * dt;
         p->fast[i] += (x-p->fast[i]) * -expm1(-dt/.035);
         if (pose) {
@@ -291,16 +330,17 @@ static void present(lume3dof_tracker *t, const double a[3], double dt,
                    fabs(o->accel_g[i]-p->gravity[i]) > .060) motion = 1;
         if (p->duration >= .5) {
             average[i] = p->integral[i] / p->duration;
-            if ((!pose && fabs(average[i] - p->reference[i]) > .032) ||
-                (pose && fabs(wrap(a[i]-p->origin[i])) > .018)) motion = 1;
+            if (pose && fabs(wrap(a[i]-p->origin[i])) > .018) motion = 1;
         }
     }
+    if (!motion && !pose && p->duration >= .5 && !steady_gravity(p,average)) motion = 1;
     if (motion) {
+        p->have_up = p->extended_wait = 0;
         t->adjusting = 0;
         p->held = 0; p->quiet = 0.;
     } else if (p->duration >= .5) {
         p->quiet += p->duration;
-        if (p->quiet >= 1.) p->held = 1;
+        if (p->quiet >= (p->extended_wait ? 2. : 1.)) p->held = 1;
         if (p->held && !pose) {
             for (int i=0; i<3; ++i) {
                 const double step = fmin(.004*p->duration, .0015);
@@ -442,7 +482,7 @@ int lume3dof_tracker_push(lume3dof_tracker *t, const uint8_t *b, size_t n,
     if (o->counter_delta > 1) {
         if (t->rest.count) reject(t,o);
         /* Missing intervals cannot qualify as rest. */
-        t->adjusting = 0;
+        break_rest_evidence(t);
     }
     double dt = t->started ? (double)(s->time_ns-t->sensor_time)*1e-9 : 0.;
     if (t->report != 3) {

@@ -383,10 +383,73 @@ static int mount_test(void) {
     return 0;
 }
 
+static void axis_sample(uint8_t b[64],unsigned i,double gx,double gy,double gz,
+                        double wx,double wy,double wz) {
+    sample(b,7,i,0,1);
+    const float values[6]={(float)gx,(float)gy,(float)gz,(float)wx,(float)wy,(float)wz};
+    for (unsigned j=0;j<6;++j) {
+        uint32_t bits;
+        memcpy(&bits,&values[j],sizeof(bits));
+        le32(b+9+4*j,bits);
+    }
+    b[45]=lume3dof_hid_checksum8(b,45);
+}
+
+static int reacquire_test(void) {
+    const double to_rad=.017453292519943295;
+    double zero[3]={0};
+    lume3dof_tracking v;
+    uint8_t b[64];
+    for (int scenario=0;scenario<4;++scenario) {
+        lume3dof_tracker *t=lume3dof_tracker_create(7);
+        CHECK(t && !lume3dof_tracker_seed(t,zero,NULL,1));
+        lume3dof_tracker_set_hold(t,1);
+        for (unsigned i=0;i<6000;++i) {
+            double time=.002*i;
+            if (!scenario) {
+                /* A level sensor with transverse offset, then a deliberate turn. */
+                axis_sample(b,i,0,0,1,-.060,.050,i<500 ? 8. : (i<3750 ? -.007 : .053));
+            } else if (scenario==1) {
+                /* Each component is below the old limit, world yaw is not. */
+                double g=sqrt(1./3.), z=.045*g;
+                axis_sample(b,i,g,g,g,z,z,z);
+            } else {
+                /* A physical slow tilt changes the gravity vector. */
+                double r=.05, a=time*r*to_rad;
+                if (scenario==2) axis_sample(b,i,0,sin(a),cos(a),r,0,0);
+                else axis_sample(b,i,-sin(a),0,cos(a),0,r,0);
+            }
+            CHECK(!lume3dof_tracker_push(t,b,46,1+UINT64_C(2000000)*i,&v));
+            if (i>2000 && (!scenario && i<3750)) CHECK(v.flags & LUME3DOF_TRACK_HELD);
+            if (i>2000 && (scenario || i>4100)) CHECK(!(v.flags & LUME3DOF_TRACK_HELD));
+            CHECK(!(v.flags & LUME3DOF_TRACK_ADJUSTING));
+            for (int j=0;j<3;++j) CHECK(v.bias_dps[j]==0. && v.trim_dps[j]==0.);
+        }
+        if (scenario==1) CHECK(fabs(v.yaw)>.4);
+        lume3dof_tracker_destroy(t);
+    }
+    lume3dof_tracker *t=lume3dof_tracker_create(7);
+    CHECK(t && !lume3dof_tracker_seed(t,zero,NULL,1));
+    lume3dof_tracker_set_hold(t,1);
+    for (unsigned i=0;i<3000;++i) {
+        if (i==1300) continue;
+        turn(b,i,0);
+        if (i==600) b[45]^=1;
+        int rc=lume3dof_tracker_push(t,b,46,1+UINT64_C(2000000)*i,&v);
+        if (i==600) { CHECK(rc==LUME3DOF_BAD_INPUT); continue; }
+        CHECK(!rc);
+        if (i==550 || i==1200 || i==2100) CHECK(v.flags & LUME3DOF_TRACK_HELD);
+        if (i==650 || i==1350) CHECK(!(v.flags & LUME3DOF_TRACK_HELD));
+    }
+    lume3dof_tracker_destroy(t);
+    puts("PASS transverse offset recovery, oblique slow yaw, slow tilts and broken evidence");
+    return 0;
+}
+
 int main(void) {
     lume3dof *f = lume3dof_create();
     if (!f) return 1;
-    const int failed = stream_test() || timing_test() || quaternion_test() || combined_axes_test() || mount_test() || gate_test(f) || tracking_test() || trim_test() || accel_basis_test();
+    const int failed = stream_test() || timing_test() || quaternion_test() || combined_axes_test() || mount_test() || gate_test(f) || reacquire_test() || tracking_test() || trim_test() || accel_basis_test();
     lume3dof_destroy(f);
     return failed;
 }
