@@ -50,6 +50,11 @@ TYPE_AGM_CAL = 0x01
 TYPE_AGM_UNCAL = 0x14
 
 
+def raw_product_allowed(product):
+    name = "".join(product.split()).casefold()
+    return "pglass" not in name and name in {"lumiglasses", "aocglasses"}
+
+
 def find_pair():
     # Match sibling USB interfaces of exactly one physical device.
     devices = {}
@@ -104,6 +109,22 @@ class Device:
         self.sequence = os.urandom(1)[0]
         self.buffer = bytearray()
         self.data_buffer = bytearray()
+
+    def verify_write_target(self, raw):
+        if find_pair() != (self.cmd_path,self.data_path):
+            raise RuntimeError("device binding changed")
+        for fd, path in ((self.fd,self.cmd_path),(self.data_fd,self.data_path)):
+            if not os.path.samestat(os.fstat(fd),os.stat(path)):
+                raise RuntimeError("HID node was replaced")
+        usb = (Path("/sys/class/hidraw") / Path(self.data_path).name / "device").resolve(strict=True).parent.parent
+        serial = (usb / "serial").read_text().strip()
+        product = (usb / "product").read_text().strip()
+        if not serial or not serial.strip("0") or serial.casefold()=="unknown":
+            raise RuntimeError("no usable serial; refusing firmware writes")
+        if raw and not raw_product_allowed(product):
+            raise RuntimeError("raw switching unsupported for this product")
+        if not raw and not (raw_product_allowed(product) or product.casefold()=="pglass2p"):
+            raise RuntimeError("unrecognized product; no writes")
 
     def fresh_sequence(self):
         self.sequence = self.sequence % 255 + 1
@@ -187,6 +208,7 @@ class Device:
     def set_type(self, value):
         if value not in (TYPE_AGM_UNCAL, TYPE_AGM_CAL):
             raise ValueError("invalid report type")
+        self.verify_write_target(raw=True)
         reply = self.request(CMD_SET_DATA_TYPE, bytes([value]), attempts=1)
         if reply != bytes([value]):
             raise RuntimeError("set report type not acknowledged")
@@ -266,10 +288,20 @@ def capture(dev, seconds, out):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             frame = dev.read_data_frame()
-            if frame is None or frame[0] != REPORT_RAW_ID:
+            if frame is None:
+                if count:
+                    raise RuntimeError("data stream interrupted")
+                continue
+            if frame[0] != REPORT_RAW_ID:
+                if count:
+                    raise RuntimeError("mixed reports in capture")
                 continue
             decode_report7(frame)
-            out.write(f"{time.monotonic_ns()} {frame.hex()}\n")
+            stamp = time.monotonic_ns()
+            if count and (frame[1] != ((last_counter + 1) & 255) or not 0 < stamp - last_stamp <= 50_000_000):
+                raise RuntimeError("duplicate, missing or stalled Report 7")
+            last_counter, last_stamp = frame[1], stamp
+            out.write(f"{stamp} {frame.hex()}\n")
             count += 1
         if not count:
             raise RuntimeError("no valid Report-7 samples")
@@ -281,7 +313,8 @@ def capture(dev, seconds, out):
 
 
 def decode_file(path):
-    count = bad = last = 0
+    count = bad = last = gaps = 0
+    previous_counter = None
     with open(path, encoding="ascii") as src:
         for line in src:
             try:
@@ -289,16 +322,21 @@ def decode_file(path):
                 if (not stamp.isdecimal() or not last < int(stamp) < 2**64
                         or len(hex_data) != 92):
                     raise ValueError("bad timestamp or length")
+                frame = bytes.fromhex(hex_data)
+                accel, gyro, mag = decode_report7(frame)
+                if previous_counter is not None and (
+                        frame[1] != ((previous_counter + 1) & 255) or int(stamp) - last > 50_000_000):
+                    gaps += 1
                 last = int(stamp)
-                accel, gyro, mag = decode_report7(bytes.fromhex(hex_data))
+                previous_counter = frame[1]
             except ValueError:
                 bad += 1
                 continue
             if count < 5:
                 print(f"accel {accel}  gyro {gyro}  mag {mag}")
             count += 1
-    print("valid frames:", count, "rejected:", bad)
-    return 0 if count and not bad else 2
+    print("valid frames:", count, "rejected:", bad, "discontinuities:", gaps)
+    return 0 if count and not bad and not gaps else 2
 
 
 def main():

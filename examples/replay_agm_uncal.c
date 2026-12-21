@@ -16,9 +16,9 @@
 
 static double yaw_deg(const double q[4]) {
     const double w = q[0], x = q[1], y = q[2], z = q[3];
-    const double forward_x = 1.0 - 2.0 * (y * y + z * z);
-    const double forward_y = 2.0 * (x * y + w * z);
-    return atan2(forward_y, forward_x) * 57.29577951308232;
+    const double forward_x = 2.0 * (x * y - w * z);
+    const double forward_y = 1.0 - 2.0 * (x * x + z * z);
+    return atan2(-forward_x, forward_y) * 57.29577951308232;
 }
 
 int main(int argc, char **argv) {

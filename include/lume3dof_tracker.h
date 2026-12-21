@@ -25,13 +25,14 @@ enum {
     LUME3DOF_TRACK_STALE = 256u,
     LUME3DOF_TRACK_PENDING = 512u,
     LUME3DOF_TRACK_ADJUSTING = 1024u,
-    LUME3DOF_TRACK_SETTLING = 2048u
+    LUME3DOF_TRACK_SETTLING = 2048u,
+    LUME3DOF_TRACK_CENTERED = 4096u  /* new display reference on this frame */
 };
 typedef struct {
     uint64_t time_ns;
     double wxyz[4];           /* unheld physical estimate */
-    double yaw, pitch, roll;  /* display angles in degrees, relative yaw */
-    double yaw_rate_dps;      /* vertical projection; zero if held or firmware pose */
+    double yaw, pitch, roll;  /* display degrees, intrinsic Z-X-Y, ENU +Y forward */
+    double yaw_rate_dps;      /* heading derivative; zero if held, at pole, or firmware pose */
     double gyro_dps[3], accel_g[3], bias_dps[3];
     double trim_dps[3];       /* applied session adjustment, never persistent */
     double hz;
@@ -53,6 +54,12 @@ LUME3DOF_API int lume3dof_tracker_seed(lume3dof_tracker *t, const double gyro_dp
  * return, including errors. Cancellation preserves the previously held bias. */
 LUME3DOF_API void lume3dof_tracker_request_rest(lume3dof_tracker *t, int enabled);
 LUME3DOF_API void lume3dof_tracker_restart(lume3dof_tracker *t);
+/* Opt in to head-relative display coordinates. The next valid pose becomes
+ * neutral. Refresh this reference on a gap, completed rest, or pickup.
+ * This operation never modifies wxyz, bias, rest evidence or stored settings.
+ * Call again while facing forward to correct arbitrary fixed sensor tilt.
+ * At vertical gaze heading is undefined; use wxyz for unrestricted rotations. */
+LUME3DOF_API void lume3dof_tracker_request_center(lume3dof_tracker *t);
 LUME3DOF_API void lume3dof_tracker_set_hold(lume3dof_tracker *t, int enabled);
 /* Optional and off by default. With hold enabled, an explicitly confirmed,
  * newly learned stationary interval can track subsequent slow thermally

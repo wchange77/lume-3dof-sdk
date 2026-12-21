@@ -27,6 +27,8 @@ struct lume3dof_tracker {
     lume3dof_wear wear;
     int mode, report, trusted, requested, hold, started, received, seeded, stale;
     int trim_enabled, adjusting;
+    int use_center, center_pending;
+    double left[4], right[4], forward[3];
     double bias[3], accel[3], trim[3];
     double raw_error, corrected_error;
     unsigned accel_votes;
@@ -53,6 +55,8 @@ void lume3dof_tracker_request_rest(lume3dof_tracker *t, int enabled) {
 void lume3dof_tracker_restart(lume3dof_tracker *t) {
     if (!t) return;
     t->started = t->received = t->stale = t->adjusting = 0;
+    t->center_pending = t->use_center;
+    t->forward[0] = t->forward[2] = 0.; t->forward[1] = 1.;
     memset(t->trim,0,sizeof(t->trim));
     t->host_time = t->sensor_time = t->last_change = 0;
     lume3dof_restart(t->fusion);
@@ -105,6 +109,10 @@ int lume3dof_tracker_seed(lume3dof_tracker *t, const double gyro[3],
     return LUME3DOF_OK;
 }
 
+void lume3dof_tracker_request_center(lume3dof_tracker *t) {
+    if (t) t->use_center = t->center_pending = 1;
+}
+
 void lume3dof_tracker_set_hold(lume3dof_tracker *t, int enabled) {
     if (!t) return;
     t->hold = !!enabled;
@@ -128,9 +136,41 @@ static double wrap(double a) {
 
 static void angles(const double q[4], double a[3]) {
     const double w=q[0], x=q[1], y=q[2], z=q[3];
-    a[0] = atan2(2.*(w*z + x*y), 1. - 2.*(y*y + z*z)) / rad;
+    /* ENU forward is +Y. Projecting +X instead would couple pitch and
+     * roll into heading (e.g. a spurious 14.97 degrees for 0/35/25). */
+    a[0] = atan2(2.*(w*z - x*y), 1. - 2.*(x*x + z*z)) / rad;
     a[1] = asin(fmax(-1., fmin(1., 2.*(y*z + w*x)))) / rad;
     a[2] = atan2(2.*(w*y - x*z), 1. - 2.*(x*x + y*y)) / rad;
+}
+
+static void multiply(const double a[4], const double b[4], double dst[4]) {
+    dst[0] = a[0]*b[0]-a[1]*b[1]-a[2]*b[2]-a[3]*b[3];
+    dst[1] = a[0]*b[1]+a[1]*b[0]+a[2]*b[3]-a[3]*b[2];
+    dst[2] = a[0]*b[2]+a[2]*b[0]+a[3]*b[1]-a[1]*b[3];
+    dst[3] = a[0]*b[3]+a[3]*b[0]+a[1]*b[2]-a[2]*b[1];
+}
+
+/* Capture a level reference using the horizontal ear-to-ear axis. If B is
+ * that heading, display = inverse(B) * Q * inverse(Q0) * B. World +Z thus
+ * remains vertical even when the PCB is pitched. */
+static void center(lume3dof_tracker *t, const double q[4]) {
+    const double w=q[0], x=q[1], y=q[2], z=q[3];
+    double hx=1.-2.*(y*y+z*z), hy=2.*(w*z+x*y);
+    if (hx*hx+hy*hy<1e-8) { hx=1.-2.*(x*x+z*z); hy=2.*(w*z-x*y); }
+    const double h=.5*atan2(hy,hx);
+    const double b[4]={cos(h),0.,0.,sin(h)}, inv[4]={w,-x,-y,-z};
+    t->left[0]=b[0]; t->left[3]=-b[3];
+    multiply(inv,b,t->right);
+    const double *r=t->right;
+    t->forward[0]=2.*(r[1]*r[2]-r[0]*r[3]);
+    t->forward[1]=1.-2.*(r[1]*r[1]+r[3]*r[3]);
+    t->forward[2]=2.*(r[2]*r[3]+r[0]*r[1]);
+    /* Rebase only presentation. An in-flight rest window and the continuous
+     * stationary guard must survive a user pressing recenter. */
+    memset(t->display.previous,0,sizeof(t->display.previous));
+    memset(t->display.origin,0,sizeof(t->display.origin));
+    memset(t->display.visible,0,sizeof(t->display.visible));
+    t->center_pending=0;
 }
 
 static void reject(lume3dof_tracker *t, lume3dof_tracking *o) {
@@ -439,13 +479,35 @@ int lume3dof_tracker_push(lume3dof_tracker *t, const uint8_t *b, size_t n,
             angles(pose.wxyz,a);
         }
         for (int i=0; i<3; ++i) o->bias_dps[i] = t->bias[i] / rad;
-        const double *q = pose.wxyz;
-        const double u[3] = {2.*(q[1]*q[3]-q[0]*q[2]),
-            2.*(q[2]*q[3]+q[0]*q[1]),1.-2.*(q[1]*q[1]+q[2]*q[2])};
-        for (int i=0; i<3; ++i) o->yaw_rate_dps += u[i]*(o->gyro_dps[i]-o->bias_dps[i]-o->trim_dps[i]);
         double applied[3];
         for (int i=0; i<3; ++i) applied[i] = t->bias[i] + o->trim_dps[i] * rad;
         o->wear_events = lume3dof_wear_update(&t->wear,s,applied);
+    }
+    if (t->use_center) {
+        if (t->center_pending || (o->flags & (LUME3DOF_TRACK_LEARNED|LUME3DOF_TRACK_VERIFIED)) ||
+            (o->wear_events & LUME3DOF_WEAR_EVENT_PICKUP_RECENTER)) {
+            center(t,pose.wxyz);
+            o->flags |= LUME3DOF_TRACK_CENTERED;
+        }
+        double temp[4], view[4];
+        multiply(t->left,pose.wxyz,temp);
+        multiply(temp,t->right,view);
+        angles(view,a);
+    }
+    if (t->report != 3 && !(o->flags & LUME3DOF_TRACK_CENTERED)) {
+        /* Horizontal azimuth derivative. A projection onto world up alone
+         * would predict a false yaw during roll with elevated gaze. */
+        const double *q=pose.wxyz;
+        const double up[3] = {2.*(q[1]*q[3]-q[0]*q[2]),
+            2.*(q[2]*q[3]+q[0]*q[1]),1.-2.*(q[1]*q[1]+q[2]*q[2])};
+        double dot=0., vertical=0., along=0.;
+        for (int i=0; i<3; ++i) {
+            const double rate=o->gyro_dps[i]-o->bias_dps[i]-o->trim_dps[i];
+            dot += up[i]*t->forward[i];
+            vertical += up[i]*rate;
+            along += t->forward[i]*rate;
+        }
+        if (1.-dot*dot > .0025) o->yaw_rate_dps = (vertical-dot*along)/(1.-dot*dot);
     }
     present(t,a,dt,o);
     return LUME3DOF_OK;

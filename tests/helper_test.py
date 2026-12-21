@@ -33,6 +33,12 @@ class Fake:
 
 
 class TestHelper(unittest.TestCase):
+    def test_product_guard(self):
+        self.assertTrue(hid.raw_product_allowed("AOC Glasses"))
+        self.assertTrue(hid.raw_product_allowed("LUMIGlasses"))
+        for name in ("PGlass2P","LUMIGlasses PGlass","unknown","AOC","AOC Glasses clone",""):
+            self.assertFalse(hid.raw_product_allowed(name))
+
     def test_offline(self):
         src = Path(__file__).resolve().parents[1] / "firmware/evidence/agm-uncal-report7-5s.log"
         with patch.object(hid, "Device", side_effect=AssertionError("touched a device")), \
@@ -40,6 +46,25 @@ class TestHelper(unittest.TestCase):
              patch("sys.stdout", io.StringIO()) as output:
             self.assertEqual(hid.main(), 0)
             self.assertIn("2501 rejected: 0", output.getvalue())
+
+    def test_discontinuities(self):
+        log = Path(__file__).resolve().parents[1] / "firmware/evidence/agm-uncal-report7-5s.log"
+        a, b = [line.split()[1] for line in log.read_text().splitlines()[:2]]
+        for stamp, packet in ((2, a), (50_000_002, b)):
+            with patch("builtins.open", return_value=io.StringIO(f"1 {a}\n{stamp} {packet}\n")), \
+                 patch("sys.stdout", io.StringIO()) as output:
+                self.assertEqual(hid.decode_file("fixture"), 2)
+                self.assertIn("2 rejected: 0 discontinuities: 1", output.getvalue())
+
+    def test_capture_interruption(self):
+        log = Path(__file__).resolve().parents[1] / "firmware/evidence/agm-uncal-report7-5s.log"
+        frame = bytes.fromhex(log.read_text().splitlines()[0].split()[1])
+        for next_frame in (None, b"\x02", frame):
+            with patch.object(Fake, "read_data_frame", side_effect=[frame, next_frame]):
+                out = io.StringIO()
+                with self.assertRaises(RuntimeError):
+                    hid.capture(Fake(original=20), 1, out)
+                self.assertEqual(len(out.getvalue().splitlines()), 1)
 
     def test_lost_ack(self):
         d = Fake()

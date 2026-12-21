@@ -71,9 +71,9 @@ static quat raw_orientation(const lume3dof *f) {
     return unit(mul(f->tilt_q, f->gyro_q));
 }
 static int set_origin(lume3dof *f) {
-    const vec forward = rotate(mul(raw_orientation(f), f->mount), (vec){1, 0, 0});
+    const vec forward = rotate(mul(raw_orientation(f), f->mount), (vec){0, 1, 0});
     if (forward.x * forward.x + forward.y * forward.y < 1e-8) return LUME3DOF_NOT_READY;
-    const double half = -0.5 * atan2(forward.y, forward.x);
+    const double half = -0.5 * atan2(-forward.x, forward.y);
     f->origin = (quat){cos(half), 0, 0, sin(half)};
     return LUME3DOF_OK;
 }
