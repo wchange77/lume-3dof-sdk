@@ -87,7 +87,7 @@ if(LUME3DOF_BUILD_EXAMPLES)
 endif()
 
 install(FILES LICENSE README.md DESTINATION share/lume3dof)
-install(FILES extras/viewport/lumi_view.h extras/viewport/lumi_view.c extras/viewport/README.md
+install(FILES extras/viewport/lumi_view.h extras/viewport/lumi_view.c extras/viewport/README.md extras/viewport/integration.md
         DESTINATION share/lume3dof/extras/viewport)
 install(TARGETS lume3dof LIBRARY DESTINATION lib RUNTIME DESTINATION bin ARCHIVE DESTINATION lib)
 install(FILES include/lume3dof.h include/lume3dof_hid.h include/lume3dof_wear.h include/lume3dof_tracker.h DESTINATION include)
