@@ -32,6 +32,7 @@ ctest -C Debug
 | [数据读取](include/lume3dof_hid.h) | 识别眼镜发来的数据，丢弃坏帧。 |
 | [方向计算](include/lume3dof.h) | 算出转头、点头和侧倾的角度。 |
 | [实时跟踪](docs/tracker.md) | 连续更新朝向，断线后重新跟踪。 |
+| [启动检查](reports/startup.md) | 识别姿态停更，核对恢复条件。 |
 | [摘戴检测](include/lume3dof_wear.h) | 判断眼镜是否戴上，帮助画面回正。 |
 | [画面稳定](extras/viewport/README.md) | 减少静看时的慢滑和回头时的迟滞。 |
 | [画面校平](extras/viewport/horizon.md) | 等眼镜放正并停稳，防止画面一直歪。 |
@@ -48,6 +49,8 @@ ctest -C Debug
 | 方向数据 R3 | 可用[固件稳画](extras/viewport/pose.md)抑制静看时的慢滑。 |
 
 每副眼镜单独跟踪，换眼镜后重新初始化。
+
+持续收到数据，也要[确认姿态在更新](docs/tracker.md)。
 
 偏航修正默认关闭，极慢转头可能被误判。
 
@@ -81,3 +84,4 @@ ctest -C Debug
 | 20 · 0.6.0 | 回到主屏时轻吸附，保留边缘反转。 |
 | 21 · 0.7.0 | 按重力方向校平，防止开屏后画面倾斜。 |
 | 22 · 0.8.0 | 减轻持续慢滑，保护屏幕边缘慢转。 |
+| 23 | 补测启动时姿态停更和传感器全零。 |

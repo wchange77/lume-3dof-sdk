@@ -54,6 +54,13 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME lume3dof.contract COMMAND lume3dof_contract)
 
+  add_executable(lume3dof_startup_test tests/startup_contract.c)
+  target_link_libraries(lume3dof_startup_test PRIVATE lume3dof)
+  if(NOT MSVC)
+    target_compile_options(lume3dof_startup_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME lume3dof.startup COMMAND lume3dof_startup_test)
+
   # Optional screen-space example. Keep it independent of the IMU library ABI.
   add_executable(lume3dof_view_test tests/viewport_contract.c)
   target_link_libraries(lume3dof_view_test PRIVATE lume3dof_view)
