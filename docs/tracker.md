@@ -14,6 +14,7 @@ int process_packet(lume3dof_tracker *tracker, const uint8_t *bytes,
     int rc = lume3dof_tracker_push(tracker, bytes, length, monotonic_ns, &frame);
     if (frame.flags & LUME3DOF_TRACK_REJECTED) puts("rest check failed");
     if (frame.flags & LUME3DOF_TRACK_RESTARTED) puts("new orientation segment");
+    if (frame.flags & LUME3DOF_TRACK_STALE) puts("orientation stopped updating");
     if (rc != LUME3DOF_OK) return rc;
     if (frame.flags & LUME3DOF_TRACK_LEARNED) puts("new host bias");
     if (frame.flags & LUME3DOF_TRACK_VERIFIED) puts("stable firmware stream");
@@ -29,6 +30,27 @@ int process_packet(lume3dof_tracker *tracker, const uint8_t *bytes,
 5. `lume3dof_tracker_restart` 只适用于相同基准的中断恢复，用户仍需重新对正画面。关闭时调用 `lume3dof_tracker_destroy(t)`。
 
 即使用户确认放稳，低噪声恒速转动仍可能与零偏混淆。极慢转动可能被保持阈值抑制。输入报告没有磁北、视觉定位或绝对航向信息，不能凭一段静止试验推断全天误差。
+
+## 收到数据后，怎样判断可以跟踪
+
+分别记录收包时间、有效帧时间和姿态变化时间。三者都使用主机单调时钟。坏包只能更新收包计时。
+
+| 输入 | SDK 行为 | 应用需要做什么 |
+| --- | --- | --- |
+| R3 四元数连续相同 | 超过 100 毫秒后返回 `BAD_TIME` 和 `STALE` | 停用旧姿态，等待有效变化 |
+| R3 停更后出现有效变化 | 当前帧可带 `RESTARTED` | 清除旧显示历史，重新确认连续性 |
+| R2 传感器字段全零 | 即使计数递增、校验正确也会拒绝 | 不计作静止，不用于标定 |
+| R2 单位尚未确认 | 返回 `NOT_READY` 和 `PENDING` | 继续采样，不发布姿态 |
+
+R3 比较报文偏移 4 至 19 的 16 个字节。不要用整个包、归一化后的四元数或屏幕位置代替。计数器可以变化，显示保持也可以使画面静止。比如在 500 Hz 下，完全相同的姿态可能先连续返回 51 次成功。首包或一次成功都不足以证明跟踪已就绪。
+
+以下是一组应用层示例。用于已核对格式的高频 R3 设备，阈值要按设备实测。
+
+- 在同一连续段中，观察至少 100 毫秒且速率至少 250 Hz。要求至少 40 次相邻有效四元数发生变化。两值交替也会增加计数，仍需另查异常。
+- 超过 50 毫秒没有有效姿态时停用画面跟踪。断流、姿态失效或速率不足时，清空这一段的计时、帧数和变化次数。
+- 连接恢复后，重新检查当前设备和姿态。用户确认跟踪恢复前，避免反复写设备或自动切换报文类型。
+
+这些就绪条件由应用实现。SDK 不会自动打开传感器、重置 USB 或创建屏幕。参见[启动回归测试](../reports/startup.md)。
 
 ## 头部坐标和回正
 

@@ -11,3 +11,4 @@
 2026-12-21 19:20	Windows·Codex	SDK 0.6.0	独立主屏轻吸附，保留实验报文转换	PR #4 的固定映射阻碍反向且可能跨界跳屏	reports/0.6.0.md	三种 Windows 配置各 9 项，Mac 双架构通过，整数格式未实测
 2026-12-21 20:14	Windows·Codex	SDK 0.7.0	检查重力方向和偏航，按新鲜姿态计算画面倾角	转动和斜放时错误的水平基准可能一直保留	reports/0.7.0.md	三种 Windows 配置各 10 项，Mac 双架构和六段静止回放通过
 2026-12-21 20:44	Windows·Codex	SDK 0.8.0	报文 3 识别持续慢滑，保护边缘慢转	匀速背景超过旧低速范围，单靠速度判断又会误停反转	reports/0.8.0.md	三种 Windows 构建、Mac 双架构通过，未作实机结论
+2026-12-23 09:25	Windows·Codex	SDK 启动与恢复回归	补测 R2 全零和 R3 停更，保留 ABI 1	连续收包无法证明姿态更新	reports/startup.md	Windows 两种构建各 12 项通过，Windows 与 macOS 既有库通过新增离线测试
